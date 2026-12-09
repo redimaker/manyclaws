@@ -88,6 +88,18 @@ test('message blocks are normalized', async () => {
   expect(summarizeInput({ command: 'ls -la\nmore' })).toBe('ls -la')
 })
 
+// (deon, 2026-12-09, of a reply that ended "… [5129 more]": "There should never be a limit on the response size")
+test('the words of a prompt, a reply or a command\'s output are not cut at the field limit, which is for what tools take and give', async () => {
+  const long = 'Herons stand in the shallows. '.repeat(40_000) // 1,200,000 characters
+  const blocks = normalizeBlocks([{ type: 'text', text: long }, { type: 'tool_result', tool_use_id: 't1', content: [{ type: 'text', text: long }] }], 8000)
+  expect(blocks[0].text).toBe(long)
+  expect((blocks[1] as any).text).toBe(long.slice(0, 8000) + `… [${long.length - 8000} more]`)
+  expect(messageRows({ uuid: 'a1', door: 'response', blocks }).map((r: any) => [r.role, r.text.length])).toEqual([['assistant', 1_200_000]])
+  expect(messageRows({ uuid: 'u1', door: 'prompt', blocks: normalizeBlocks(long, 8000) })[0].text).toBe(long.trim())
+  const output = '<local-command-stdout>' + long + '</local-command-stdout>'
+  expect(messageRows({ uuid: 'c1', door: 'command', blocks: normalizeBlocks(output, 8000) })[0].text).toBe(long.trim())
+})
+
 test('attended: a terminal or an app hosting the session, not claude -p or an SDK script', async () => {
   expect(isAttended(true, 'cli')).toBe(true)
   expect(isAttended(false, 'claude-vscode')).toBe(true)

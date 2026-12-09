@@ -826,6 +826,58 @@ export function open(sealed, key, fallback = UNOPENED) {
   }
 }
 
+// ---- A value too long for one sealed thing. The server keeps one of 420,000 characters at the most (MAX_SEALED in
+// server.js), and a row of a chat has no length it may not be: a reply, a prompt, a command's output goes whole (deon,
+// 2026-12-09, of a reply cut short with "… [5129 more]": "There should never be a limit on the response size"). So
+// the JSON of one longer than PIECE_BYTES goes in pieces, each sealed on its own, in order, and whoever opens them puts
+// them together (joined). A piece's JSON comes to PIECE_BYTES in UTF-8 at the most, which sealed is 404,180
+// characters. The server cannot tell what any piece is, nor where in what was said one ends.
+export const PIECE_BYTES = 300_000
+// What one character comes to in JSON, in UTF-8: itself, or its escape (a lone half of a pair is written \uXXXX)
+function jsonBytes(c) {
+  if (c.length > 1) return 4
+  const n = c.charCodeAt(0)
+  if (n === 0x22 || n === 0x5c) return 2
+  if (n < 0x20) return n === 8 || n === 9 || n === 10 || n === 12 || n === 13 ? 2 : 6
+  if (n < 0x80) return 1
+  if (n < 0x800) return 2
+  return n >= 0xd800 && n <= 0xdfff ? 6 : 3
+}
+// One sealed value where it fits in one piece; else its pieces, each sealed
+export function sealWhole(value, key, max = PIECE_BYTES) {
+  const text = JSON.stringify(value === undefined ? null : value)
+  // (no JSON this short comes to more in UTF-8: most are not measured)
+  if (text.length * 3 <= max || enc.encode(text).length <= max) return seal(value, key)
+  const pieces = []
+  let [from, at, size] = [0, 0, 2]
+  for (const c of text) {
+    const n = jsonBytes(c)
+    if (size + n > max && at > from) {
+      pieces.push(text.slice(from, at))
+      ;[from, size] = [at, 2]
+    }
+    size += n
+    at += c.length
+  }
+  pieces.push(text.slice(from))
+  return pieces.map((piece) => seal(piece, key))
+}
+// Whether something came as sealWhole makes it: one sealed value, or its sealed pieces
+export const isSealedWhole = (v) => isSealed(v) || (Array.isArray(v) && v.length > 0 && v.every(isSealed))
+// The pieces of what was sealed whole, once each is opened, put together: what was sealed, or `fallback` where any of
+// them did not open (or they make up no value). What came as one sealed value is as it opened.
+export function joined(opened, fallback = UNOPENED) {
+  if (!Array.isArray(opened)) return opened
+  if (!opened.length || !opened.every((piece) => typeof piece === 'string' && piece !== UNOPENED)) return fallback
+  try {
+    return JSON.parse(opened.join(''))
+  } catch {
+    return fallback
+  }
+}
+// What was sealed whole, opened with `key`, or `fallback` where it can't be
+export const openWhole = (v, key, fallback = UNOPENED) => (Array.isArray(v) ? joined(v.map((piece) => open(piece, key, fallback)), fallback) : open(v, key, fallback))
+
 // Every sealed value inside something (an answer, an event, a page of rows) opened; the rest as it was
 export function openAll(value, key, depth = 0) {
   if (typeof value === 'string') return isSealed(value) ? open(value, key) : value

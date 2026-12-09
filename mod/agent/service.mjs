@@ -15,7 +15,7 @@ import { Lanes } from './lanes.mjs'
 import { Transcript } from './transcript.mjs'
 import { Host, HostError, CARRY_MAX, expandHome, findClaude, findGitBash, sessionEnv, taskCmd, taskXml, taskFile } from './host.mjs'
 import { Cswap } from './cswap.mjs'
-import { seal, open, openAll, isSealed, keysFromText, contentKey, sealBytes, openBytes, isSealedBytes, UNOPENED, readOrder, takeOrder, orderMemory, devicesMemory, OrderRefused, WIRE, mayStart, allowedOn, pluginDigest } from './seal.mjs'
+import { seal, open, openAll, isSealed, isSealedWhole, joined, keysFromText, contentKey, sealBytes, openBytes, isSealedBytes, UNOPENED, readOrder, takeOrder, orderMemory, devicesMemory, OrderRefused, WIRE, mayStart, allowedOn, pluginDigest } from './seal.mjs'
 import { pluginRelease, pluginFiles, installedPlugins } from './verify.mjs'
 import { historyRows } from './rows.mjs'
 import { find as findFile, read as readFile, place as placeFile, write as writeFile, digest, FileError, fileRoots, tempRoots, sessionRoot, FILE_MAX } from './files.mjs'
@@ -67,6 +67,61 @@ export function chatText(rows, max = CHAT_TEXT_MAX) {
 const HANDOFF_LEAD = 'You are taking over work from another Claude Code session. The handoff document that session wrote for you follows. Start from there: read it, then carry on with the work where it left off.'
 const CHAT_LEAD =
   'What follows is the conversation so far of another Claude Code session, which this session continues. Its transcript could not be brought over whole, so this is what its chat window showed. Take it as what you and the user have said and done until now. Do nothing with it yet: answer only with one short line saying that you have it, and wait for what the user asks next.'
+
+// A page of a transcript (session.read) is one answer, sealed whole, which goes to the server in one request: what is in
+// front of the server takes 5 MB, and the rows of a page come to PAGE_BYTES at the most as JSON, which sealed is 4 MB.
+// So a page is as many of the lines asked for as come to that, from the one it is to have on: fewer where what was said in
+// them is long. A line that comes to more alone (a prompt of megabytes pasted in) is the one place what was said is cut,
+// and says how much was left out. What tools took and gave is cut at TOOL_MAX, as the plugin cuts it.
+const PAGE_BYTES = 3_000_000
+const TOOL_MAX = 8000
+const jsonBytes = (value) => Buffer.byteLength(JSON.stringify(value))
+// The lines [from, to) that go in one page, read with `rowsOf` (a line's rows): `anchor`, then those after it as far as
+// `to`, then those before it as far as `from`, while they fit. Gives { rows, from, to }.
+export function pageOf(rowsOf, from, to, anchor, budget = PAGE_BYTES) {
+  if (to <= from) return { rows: [], from, to }
+  const first = fitted(rowsOf(anchor), budget)
+  let used = jsonBytes(first)
+  const [ahead, behind] = [[], []]
+  let hi = anchor + 1
+  for (; hi < to; hi++) {
+    const rows = rowsOf(hi)
+    const n = jsonBytes(rows)
+    if (used + n > budget) break
+    ahead.push(rows)
+    used += n
+  }
+  let lo = anchor
+  for (; lo > from; lo--) {
+    const rows = rowsOf(lo - 1)
+    const n = jsonBytes(rows)
+    if (used + n > budget) break
+    behind.unshift(rows)
+    used += n
+  }
+  return { rows: [...behind, first, ...ahead].flat(), from: lo, to: hi }
+}
+// A line's rows that come to more than a page alone: the words of each that has its share and more cut to that share
+function fitted(rows, budget) {
+  if (jsonBytes(rows) <= budget) return rows
+  const share = Math.floor((budget - 4096) / Math.max(1, rows.length))
+  return rows.map((r) => (typeof r.text === 'string' && jsonBytes(r.text) > share ? { ...r, text: cutTo(r.text, share) } : r))
+}
+// A text cut to come to `bytes` at the most as JSON in UTF-8, saying how much was left out
+export function cutTo(text, bytes) {
+  const cut = (n) => {
+    // (not between the two halves of a character)
+    const at = n > 0 && /[\ud800-\udbff]/.test(text[n - 1]) ? n - 1 : n
+    return text.slice(0, at) + `… [${text.length - at} more]`
+  }
+  let [lo, hi] = [0, text.length]
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2)
+    if (jsonBytes(cut(mid)) <= bytes) lo = mid
+    else hi = mid - 1
+  }
+  return cut(lo)
+}
 
 // A transcript goes to another machine in pieces small enough for any proxy on the way
 const CARRY_PART = 2 * 1024 * 1024
@@ -554,9 +609,12 @@ export async function run(config, flags = {}) {
     'lanes.read': (args = {}) => ({ ...lanes.read(args), indexing: indexer.pending.length }),
     // Whether it does, which is written to agent.json
     'lanes.set': ({ on } = {}) => setLanes(on === true),
-    // A page of a conversation: the last `limit` lines before `before`, or around one line.
-    // `subagent` (a file id from a search hit) reads a subagent's own conversation.
-    'session.read': ({ sid, subagent, limit = 200, before, around, max = 8000 } = {}) => {
+    // A page of a conversation: the last `limit` lines before `before`, the first `limit` from `after` on, or around one
+    // line. `subagent` (a file id from a search hit) reads a subagent's own conversation. What was said in it is whole,
+    // however long (deon, 2026-12-09: "There should never be a limit on the response size"), unless `max` asks for less
+    // (a look at a session, the page's peekRead); what tools took and gave is cut at `max`, or at 8000 characters. A page
+    // is fewer lines where they are long: see PAGE_BYTES.
+    'session.read': ({ sid, subagent, limit = 200, before, after, around, max } = {}) => {
       const file = subagent ? store.fileById(subagent) : null
       // (which session is the asking's to say: one that does not is no session here)
       const session = file ? null : store.session(String(sid ?? ''))
@@ -566,14 +624,20 @@ export async function run(config, flags = {}) {
       const chain = t.chain()
       const size = Math.min(Math.max(1, Number(limit) || 200), 1000)
       let to = Number.isInteger(before) ? Math.min(before, chain.length) : chain.length
-      if (around) {
-        const at = chain.indexOf(around)
+      // (the line the page is to have: the last of them, the first from `after` on, or the one it is around)
+      let at = -1
+      if (Number.isInteger(after)) {
+        at = Math.min(Math.max(0, after), chain.length)
+        to = Math.min(chain.length, at + size)
+      } else if (around) {
+        at = chain.indexOf(around)
         if (at >= 0) to = Math.min(chain.length, at + Math.ceil(size / 2))
       }
-      const from = Math.max(0, to - size)
-      const rows = t.rows(from, to, max)
+      const from = Number.isInteger(after) ? at : Math.max(0, to - size)
+      const cut = Number(max) > 0 ? Number(max) : 0
       // (its rows are made here, in an answer that is sealed whole: nobody between here and the page can make them of what they can't read)
-      return { rows: historyRows(rows), from, to, total: chain.length, session: session ?? store.remnant(file.sid) ?? null, open: host.open()[sid] ?? null }
+      const page = pageOf((i) => historyRows(t.rows(i, i + 1, cut || TOOL_MAX, cut || Infinity)), from, to, at >= from && at < to ? at : to - 1)
+      return { rows: page.rows, from: page.from, to: page.to, total: chain.length, session: session ?? store.remnant(file.sid) ?? null, open: host.open()[sid] ?? null }
     },
     'session.start': (args) => host.start(args ?? {}),
     'session.resume': (args) => host.resume(args ?? {}),
@@ -947,7 +1011,7 @@ export async function run(config, flags = {}) {
   const STARTS = new Set(['session.start', 'session.resume', 'session.seed', 'session.import'])
   // (what a new session is seeded with is what another of the account's computers sealed, or it is nothing: a handoff
   // sealed whole, or rows each sealed whole. A row with anything of it in the open is not one.)
-  const cameSealed = (v) => (Array.isArray(v) ? v.length > 0 && v.every((row) => row && isSealed(row.row)) : isSealed(v))
+  const cameSealed = (v) => (Array.isArray(v) ? v.length > 0 && v.every((row) => row && isSealedWhole(row.row)) : isSealed(v))
   // For each call that acts: what it is run with, from its order (`a` is what came, opened; `raw`, as it came).
   // Every order this agent takes is signed for this machine, and says in itself which
   // session it is about: one signed for a session's own plugin, or for another machine's
@@ -1007,10 +1071,11 @@ export async function run(config, flags = {}) {
       if (!cameSealed(raw.rows ?? raw.text)) throw new HostError('what the new session was to start from did not come sealed, so it was not started')
       if (Array.isArray(a.rows) && a.rows.some((row) => unopened(row?.row))) throw new HostError(NO_KEY)
       // (each row came sealed whole, `row`: who said it, what was said and a tool's name are what was sealed there, and
-      // nothing that came beside it is read)
+      // nothing that came beside it is read. One too long for one sealed thing came in pieces, put together here)
       const rows = Array.isArray(a.rows)
         ? a.rows
-            .map((row) => (row?.row && typeof row.row === 'object' ? row.row : {}))
+            .map((row) => joined(row?.row, {}))
+            .map((row) => (row && typeof row === 'object' && !Array.isArray(row) ? row : {}))
             .filter((row) => ['user', 'assistant', 'tool', 'result', 'output'].includes(row.role) && row.text)
             .map((row) => ({ role: row.role, text: row.text, ...(typeof row.tool === 'string' ? { tool: row.tool } : {}) }))
         : undefined

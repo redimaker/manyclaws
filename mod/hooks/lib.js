@@ -2,7 +2,7 @@
 // load them directly. register.js holds everything that touches `$`.
 
 export const PROTOCOL = 2
-export const PLUGIN_VERSION = '6.2.203'
+export const PLUGIN_VERSION = '6.2.204'
 
 // Where the mod reports: on the branch beta, ManyClaws' beta server. ManyClaws has one server, so the plugin has no option for its
 // address and its dialog asks for none: MANYCLAWS_URL names another (a test's, or one
@@ -256,8 +256,11 @@ export function normalizeBlocks(content, max = 8000) {
   const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : Array.isArray(content) ? content : []
   return blocks.map((b) => {
     switch (b?.type) {
+      // (the words said, whole, however long: a prompt, a reply, a command's output. The field limit is for what tools take
+      // and give. A reply of 13,129 characters reached the page as its first 8000 and "… [5129 more]", and nothing showed the
+      // rest: deon, 2026-12-09, "There should never be a limit on the response size")
       case 'text':
-        return { type: 'text', text: cap(String(b.text ?? ''), max) }
+        return { type: 'text', text: String(b.text ?? '') }
       case 'tool_use':
       case 'server_tool_use':
         return { type: 'tool_use', id: b.id, name: b.name, input: cap(b.input, max) }
