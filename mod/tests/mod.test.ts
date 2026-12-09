@@ -1,7 +1,7 @@
 // The hooks, with every Claude Code and network answer stubbed
 import { expect, mock, test } from 'claude-code/testing'
 import { PLUGIN_VERSION } from '../hooks/lib.js'
-import { keysText, toB64, fromB64, sha256, sha512, sign, verifyKey, contentKey, seal, open, isSealed, nameOf, makeOrder, makeDevices, readOrder, askedOf, sealedLength, gcmDecrypt, ORDER_MS, hexSha256, pluginDigest, pairStart, pairFinish, pairConfirmed, sealPaired, openPaired } from '../hooks/seal.js'
+import { keysText, toB64, fromB64, sha256, sha512, sign, verifyKey, contentKey, seal, open, openWhole, isSealed, nameOf, makeOrder, makeDevices, readOrder, askedOf, sealedLength, gcmDecrypt, ORDER_MS, hexSha256, pluginDigest, pairStart, pairFinish, pairConfirmed, sealPaired, openPaired } from '../hooks/seal.js'
 
 // Every session here is its account's, sealed with its key: there is no other kind (a
 // mod with no key sends nothing and asks for nothing, which is the second test). The mod
@@ -1618,6 +1618,76 @@ const engine = (on: any) => {
   on('session.measure', ($: any, e: any) => ({ ...e }))
 }
 const said = (uuid: string, door: string, role: string, content: any[]) => ({ door, uuid, message: { type: role, role, content }, origin: role === 'user' ? { kind: 'composer' } : undefined }) as any
+
+// What the server takes of the rows a session sent, put together as it puts them (takeRows in server.js): the rows of
+// things that go on one from another (`more`, `cont`) as one, and each row's sealed pieces as one row, opened
+function delivered(s: { events: () => any[] }, m: Made) {
+  const ck = contentKey(m.key)
+  const out: { hist: boolean; asked: string | null; rows: any[] }[] = []
+  let held: any = null
+  for (const e of s.events().filter((e: any) => e.type === 'rows')) {
+    const going = held
+    held = null
+    if (e.cont !== undefined && going?.word !== e.cont) continue
+    const taking = e.cont !== undefined ? going : { hist: !!e.hist, asked: e.asked ?? null, rows: [] as any[] }
+    for (const r of e.rows) {
+      const last = taking.rows.at(-1)
+      if (last?.open) Object.assign(last, { row: [last.row, r.row].flat(), open: r.more === true })
+      else taking.rows.push({ id: r.id, row: r.row, open: r.more === true })
+    }
+    if (e.more) held = { ...taking, word: e.more }
+    else out.push({ hist: taking.hist, asked: taking.asked, rows: taking.rows.map((r: any) => ({ id: r.id, pieces: Array.isArray(r.row) ? r.row.length : 1, ...(openWhole(r.row, ck) as any) })) })
+  }
+  return out
+}
+const utf8Bytes = (value: any) => new TextEncoder().encode(JSON.stringify(value)).length
+
+// (deon, 2026-12-09, of a reply cut to its first 8000 characters and "… [5129 more]": "There should never be a limit on the response size")
+test('a reply goes whole, however long: one too long for a sealed thing in sealed pieces, and rows too long for a request in several things, each request one the server takes', async ($, on) => {
+  const m = await made(WORDS)
+  engine(on)
+  const s = session(on, m)
+  await start($)
+  const herons = 'Herons stand in the shallows. '.repeat(438).slice(0, 13_129)
+  await ($ as any).session.append(said('a1', 'response', 'assistant', [{ type: 'text', text: herons }]))
+  await s.clock.advance(1000)
+  expect(delivered(s, m).flatMap((d) => d.rows).find((r) => r.role === 'assistant')).toMatchObject({ text: herons, pieces: 1 })
+  // Five megabytes and more of a reply, with what JSON escapes in it and what UTF-8 writes in three bytes: more than one
+  // thing, or one request, carries; then twelve of half a megabyte
+  const big = '鷺 stands in the shallows, "still".\n'.repeat(150_000)
+  await ($ as any).session.append(said('a2', 'response', 'assistant', [{ type: 'text', text: big }, { type: 'text', text: 'And after it, more.' }]))
+  const half = (i: number) => String(i).padStart(2, '0') + 'h'.repeat(500_000)
+  for (let i = 0; i < 12; i++) await ($ as any).session.append(said('b' + i, 'response', 'assistant', [{ type: 'text', text: half(i) }]))
+  for (let i = 0; i < 30; i++) await s.clock.advance(300)
+  const rows = delivered(s, m).flatMap((d) => d.rows).filter((r) => r.role === 'assistant')
+  expect(rows.map((r) => r.text)).toEqual([herons, big, 'And after it, more.', ...Array.from({ length: 12 }, (_, i) => half(i))])
+  expect(rows[1].pieces).toBeGreaterThan(20)
+  expect(rows.every((r) => /^[A-Za-z0-9_-]{22}$/.test(r.id))).toBe(true)
+  // (the reply's pieces went on from one thing to the next, and the things from one request to the next)
+  expect(s.events().filter((e: any) => e.type === 'rows' && e.cont).length).toBeGreaterThan(1)
+  const sizes = s.events().batches.map(utf8Bytes)
+  expect(sizes.filter((n: number) => n > 2_000_000).length).toBeGreaterThan(3)
+  expect(Math.max(...sizes)).toBeLessThan(4_100_000)
+  for (const e of s.events().filter((e: any) => e.type === 'rows')) for (const r of e.rows) for (const piece of [r.row].flat()) expect(piece.length).toBeLessThanOrEqual(420_000)
+  // (and nothing of what was said is in the open)
+  expect(JSON.stringify(s.events())).not.toMatch(/Herons|shallows|hhhh|"role"/)
+})
+
+test('the chat sent as it stood has what was said in it whole, in as many things as it takes, under the name it was asked by; past sixteen megabytes, its newest rows that come to that', async ($, on) => {
+  const m = await made()
+  // (each of them some 399,000 bytes as a row)
+  const talk = Array.from({ length: 50 }, (_, i) => ({ role: 'assistant', text: String(i).padStart(2, '0') + 'h'.repeat(399_000), toolUses: [] }))
+  const s = session(on, m, { messages: [{ role: 'user', text: 'Tell me of herons' }, ...talk], poll: [{ history: 'ffffffffffff', commands: [] }] })
+  await start($)
+  for (let i = 0; i < 40; i++) await s.clock.advance(300)
+  const [sent, ...more] = delivered(s, m).filter((d) => d.hist)
+  expect([sent.asked, more.length]).toEqual(['ffffffffffff', 0])
+  expect(s.events().filter((e: any) => e.type === 'rows' && e.hist).length).toBeGreaterThan(4)
+  // (the newest forty, sixteen megabytes: the first prompt and the oldest replies are left out, and the last is there)
+  expect(sent.rows.length).toBe(40)
+  expect(sent.rows.map((r) => r.text)).toEqual(talk.slice(-40).map((t) => t.text))
+  expect(sent.rows.every((r) => r.hist && !r.id)).toBe(true)
+})
 
 test('of a session nothing is in the open but which session, the order things came in, and what kind of thing each is: a turn with a tool call goes as sealed rows and a sealed card', async ($, on) => {
   const m = await made(WORDS)
