@@ -244,8 +244,11 @@ export function normalizeBlocks(content, max = 8000) {
   const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : Array.isArray(content) ? content : []
   return blocks.map((b) => {
     switch (b?.type) {
+      // (the words said, whole, however long: a prompt, a reply, a command's output. The field limit is for what tools take
+      // and give. A reply of 13,129 characters reached the page as its first 8000 and "… [5129 more]", and nothing showed the
+      // rest: deon, 2026-12-09, "There should never be a limit on the response size")
       case 'text':
-        return { type: 'text', text: cap(String(b.text ?? ''), max) }
+        return { type: 'text', text: String(b.text ?? '') }
       case 'tool_use':
       case 'server_tool_use':
         return { type: 'tool_use', id: b.id, name: b.name, input: cap(b.input, max) }
@@ -334,6 +337,18 @@ export function took(e) {
   const time = s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m` : s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : s + 's'
   const n = e.usage?.output_tokens
   return typeof n === 'number' && n > 0 ? `${time} · ↓ ${n < 1000 ? n : (n / 1000).toFixed(1) + 'k'} tokens` : time
+}
+
+// The last of `rows` that come to `max` bytes at the most, as JSON in UTF-8: the last one always, however much it is
+const utf8 = new TextEncoder()
+export function newestThatFit(rows, max) {
+  let [size, from] = [0, rows.length]
+  while (from > 0) {
+    size += utf8.encode(JSON.stringify(rows[from - 1])).length
+    if (size > max && from < rows.length) break
+    from--
+  }
+  return rows.slice(from)
 }
 
 export function randomId() {

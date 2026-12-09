@@ -55,8 +55,9 @@ import {
   isAttended,
   randomId,
   took,
+  newestThatFit,
 } from './lib.js'
-import { seal, open, isSealed, openBytes, keysFromText, keysText, contentKey, nameOf, toB64, fromB64, sha256, isOrder, readOrder, takeOrder, orderMemory, devicesMemory, askedOf, OrderRefused, sshSigned, pluginDigest, pluginOfList, notPlugin, hexSha256, mayStart, pairStart, pairFinish, pairConfirmed, sealPaired, openPaired, pairCode } from './seal.js'
+import { seal, sealWhole, open, isSealed, openBytes, keysFromText, keysText, contentKey, nameOf, toB64, fromB64, sha256, isOrder, readOrder, takeOrder, orderMemory, devicesMemory, askedOf, OrderRefused, sshSigned, pluginDigest, pluginOfList, notPlugin, hexSha256, mayStart, pairStart, pairFinish, pairConfirmed, sealPaired, openPaired, pairCode } from './seal.js'
 import { messageRows, resultRow, historyRows, summarizeInput } from './rows.js'
 
 const FLUSH_MS = 250 // how often what is in the queue is sent
@@ -67,6 +68,15 @@ const DECISION_WAIT_S = 20 // how long the server may hold a wait for an answer 
 const RETRY_MS = 5000 // wait after a failed poll
 const MAX_QUEUE = 5000 // things kept while the server is unreachable
 const MAX_BATCH = 300 // things per request
+// And at most this many bytes of them, as JSON: what is in front of the server takes a request of 5 MB, and refuses a
+// larger one whole, which is dropped here so that it does not hold up the rest. One thing alone goes all the same.
+const REQUEST_BYTES = 4_000_000
+// Rows that come to more than this go in several things, each a request can carry (putRows)
+const THING_BYTES = 3_000_000
+// The chat sent as it stood is its newest rows that come to this many bytes of JSON at the most: the server puts it
+// together from as many things as it takes, up to what it holds of one (MAX_HELD in server.js). Sealing it here takes a
+// tenth of a second for each megabyte, which the session waits through.
+const HISTORY_BYTES = 16_000_000
 const MAX_RESULT = 1_000_000 // longest string in a call's result
 const HISTORY_WAIT_MS = 3000 // how long a session's history waits for the first poll to say whether the server asks for it
 const CARD_MS = 1000 // a session's card goes at most this often, but for a change of state, which goes at once
@@ -694,8 +704,11 @@ async function output($, argv) {
 async function sendHistory($, asked) {
   const messages = await settledMessages($)
   if (!messages.length && !asked) return
-  await emitRows($, historyRows(cap(messages.slice(-300), policy.maxField)), { hist: true, asked })
+  // (what tools took and gave cut at the field limit, as the rows of a turn have them; what was said whole, as there)
+  const said = (m) => (m && typeof m === 'object' && typeof m.text === 'string' ? { ...cap({ ...m, text: '' }, policy.maxField), text: m.text } : cap(m, policy.maxField))
+  await emitRows($, newestThatFit(historyRows(messages.slice(-300).map(said)), HISTORY_BYTES), { hist: true, asked })
 }
+const utf8 = new TextEncoder()
 
 // The history a session starts with, if it has not gone yet
 function owedHistory($) {
@@ -727,7 +740,9 @@ async function settledMessages($) {
 // and no number:
 //   rows         the chat: each row sealed whole, under a name the server tells it from the
 //                next by (seal.js, nameOf) and that says nothing of it; `hist` and `asked`
-//                where they are the chat as it stood, sent again, whose rows have no names
+//                where they are the chat as it stood, sent again, whose rows have no names.
+//                A row too long for one sealed thing goes in sealed pieces (sealWhole), and
+//                rows too many for one request in several things, `more` and `cont` (putRows)
 //   card         what the session is and how it stands: where it runs, its model and mode,
 //                its state, what it is about, the subagents it has running. Sealed whole.
 //   part         the reply as it is written, in sealed pieces; and that those so far are done with
@@ -746,15 +761,6 @@ async function settledMessages($) {
 const out = {
   hello: () => ({}),
   ping: () => ({}),
-  // (when it was said goes in with it: the server keeps only when it came. A row of the chat as it stood has no name: the
-  // server puts those in place of what it kept, and tells none from another, and several of them are one message's and
-  // would share one. Every other row has one: a row this computer has no name for (a notice of its own) is given one
-  // made of nothing, so that it is not told from the rest by having none)
-  rows: ({ rows, hist, asked }, ts) => ({
-    ...(hist ? { hist: true } : {}),
-    ...(asked ? { asked } : {}),
-    rows: rows.map((row) => ({ ...(hist ? {} : { id: nameOf(row.uuid || randomId(), sealKey) }), row: seal({ ts, ...Object.fromEntries(Object.entries(row).filter(([, v]) => v !== undefined)) }, sealKey) })),
-  }),
   card: (card) => ({ card: seal(card, sealKey) }),
   part: ({ clear, ...piece }) => (clear ? { clear: true } : { text: seal(piece, sealKey) }),
   request: ({ rid, ...asked }) => ({ rid, q: seal(asked, sealKey) }),
@@ -770,8 +776,66 @@ function put(sid, type, data = {}) {
   const ts = Date.now()
   // (a session said hello for is one whose card is to go)
   if (type === 'hello') cardChanged(true)
-  queue.push({ sid, ts, sealed: 3, type, ...out[type](data, ts) })
+  if (type === 'rows') queue.push(...putRows(sid, data, ts))
+  else queue.push({ sid, ts, sealed: 3, type, ...out[type](data, ts) })
   if (queue.length > MAX_QUEUE) queue.splice(0, queue.length - MAX_QUEUE)
+}
+
+// Rows of the chat, each sealed whole, as the things they go in. When it was said goes in with each: the server keeps only
+// when it came. A row of the chat as it stood has no name: the server puts those in place of what it kept, and tells none
+// from another, and several of them are one message's and would share one. Every other row has one: a row this computer
+// has no name for (a notice of its own) is given one made of nothing, so that it is not told from the rest by having none.
+// However long a row is, it goes whole (deon, 2026-12-09: "There should never be a limit on the response size"): one too
+// long for a sealed thing goes in sealed pieces (sealWhole), and rows that come to more than one request carries go in
+// several things, as many as it takes, a row's pieces in more than one where they must be. Each thing but the last says
+// `more` (a word made of nothing), and each but the first `cont` (the same word): the server puts them together, and
+// takes them as one; where one of them was lost on the way, it takes none of them. In a thing, a row whose pieces go on
+// in the next says `more` too.
+function putRows(sid, { rows, hist, asked }, ts) {
+  const things = []
+  let thing
+  let size = 0
+  const next = () => {
+    thing = { sid, ts, sealed: 3, type: 'rows', ...(hist ? { hist: true } : {}), ...(asked ? { asked } : {}), rows: [] }
+    things.push(thing)
+    size = 300
+  }
+  next()
+  for (const row of rows) {
+    const id = hist ? null : nameOf(row.uuid || randomId(), sealKey)
+    const sealed = sealWhole({ ts, ...Object.fromEntries(Object.entries(row).filter(([, v]) => v !== undefined)) }, sealKey)
+    // (a piece is as many bytes as characters, but for the one that marks it sealed, which is three; and a comma and quotes)
+    const bytes = (piece) => piece.length + 5
+    if (!Array.isArray(sealed)) {
+      if (thing.rows.length && size + bytes(sealed) + 40 > THING_BYTES) next()
+      thing.rows.push({ ...(id ? { id } : {}), row: sealed })
+      size += bytes(sealed) + 40
+      continue
+    }
+    let rest = sealed
+    let first = true
+    while (rest.length) {
+      // (as many of its pieces as there is room for in this thing, and in an empty one at least one)
+      let n = 0
+      let add = 40
+      while (n < rest.length && (size + add + bytes(rest[n]) <= THING_BYTES || (!n && !thing.rows.length))) add += bytes(rest[n++])
+      if (!n) {
+        next()
+        continue
+      }
+      // (its name goes with its first pieces: those that go on with it are put to them)
+      thing.rows.push({ ...(id && first ? { id } : {}), row: rest.slice(0, n), ...(n < rest.length ? { more: true } : {}) })
+      size += add
+      rest = rest.slice(n)
+      first = false
+      if (rest.length) next()
+    }
+  }
+  if (things.length > 1) {
+    const word = randomId()
+    things.forEach((t, i) => Object.assign(t, i < things.length - 1 ? { more: word } : {}, i ? { cont: word } : {}))
+  }
+  return things
 }
 
 // The same, of the session this is now: nothing, of one that has ended
@@ -1029,6 +1093,13 @@ function authHeaders(json) {
   return h
 }
 
+// How many bytes a thing in the queue comes to, as JSON in UTF-8: worked out once, not at every flush it waits through
+const sizes = new WeakMap()
+function sizeOfThing(thing) {
+  if (!sizes.has(thing)) sizes.set(thing, utf8.encode(JSON.stringify(thing)).length)
+  return sizes.get(thing)
+}
+
 async function flush($) {
   if (isFlushing || !config) return
   sendDeltas()
@@ -1038,7 +1109,15 @@ async function flush($) {
     put(sessionId, 'ping')
   }
   isFlushing = true
-  const batch = queue.slice(0, MAX_BATCH)
+  // (as many as go in one request: MAX_BATCH of them, and REQUEST_BYTES of them as JSON, but always the first)
+  const batch = []
+  let bytes = 0
+  for (const thing of queue) {
+    const n = sizeOfThing(thing)
+    if (batch.length && (batch.length >= MAX_BATCH || bytes + n > REQUEST_BYTES)) break
+    batch.push(thing)
+    bytes += n
+  }
   try {
     const r = await $.http.fetch(config.url + '/api/agent/events', {
       method: 'POST',

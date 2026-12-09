@@ -273,9 +273,11 @@ function sessionOf(s, devices) {
 // A row of a session's chat: what was sealed, with the number the server gave it. A row
 // with nothing sealed in it is no row: nothing that came in the open is something the
 // session said, whoever it says said it, and the server writes none of its own.
+// (one too long for one sealed thing came in sealed pieces, each opened here: put together, it is the row, whole)
 function rowOf(m) {
   if (!m || !('row' in m)) return null
-  if (m.row && typeof m.row === 'object') return ownRow({ ...m.row, ts: m.row.ts ?? m.ts, seq: m.seq, ...(m.hist ? { hist: true } : {}) })
+  const row = sealing ? sealing.joined(m.row) : m.row
+  if (row && typeof row === 'object' && !Array.isArray(row)) return ownRow({ ...row, ts: row.ts ?? m.ts, seq: m.seq, ...(m.hist ? { hist: true } : {}) })
   return { seq: m.seq, ts: m.ts, role: 'assistant', text: sealing?.UNOPENED ?? '' }
 }
 
@@ -6322,7 +6324,7 @@ async function loadLater({ all = false, go = true } = {}) {
   try {
     while (app.past === p && p.to < p.total) {
       const size = app.laterAll ? 1000 : PAST_ROWS
-      const page = await pastPage({ before: p.to + size, limit: size, keep: true })
+      const page = await pastPage({ after: p.to, limit: size, keep: true })
       if (!page || app.past !== p) return
       box.querySelector(':scope > .later')?.remove()
       p.to = Math.max(p.to, page.to)
@@ -6445,7 +6447,9 @@ for (const ev of ['focus', 'click']) el('find-q').addEventListener(ev, () => app
 // (a press anywhere else puts the hits away; what was searched for stays in the box)
 document.addEventListener('pointerdown', (ev) => app.find?.open && !ev.target.closest?.('#find') && ((app.find.open = false), showFind()))
 
-async function pastPage({ around = '', before, limit = PAST_ROWS, keep = false } = {}) {
+// (`before`: the lines before that one; `after`: the lines from that one on. A page is fewer lines where what was said in
+// them is long, and says which it has: see session.read in the agent)
+async function pastPage({ around = '', before, after, limit = PAST_ROWS, keep = false } = {}) {
   const p = app.past
   // (which session, and where in it, are in the one thing sealed for the machine: it reads nothing beside that.
   // Where this device has no key there is nothing to ask with, and that is said.)
@@ -6453,7 +6457,7 @@ async function pastPage({ around = '', before, limit = PAST_ROWS, keep = false }
     el('messages').replaceChildren(h('div', { class: 'msg notice' }, NO_KEY_MACHINE))
     return null
   }
-  const r = await fetch(`/api/machines/${p.mid}/sessions/${encodeURIComponent(p.sid)}/messages?` + (await askOf({ sid: p.sid, limit, around: around || undefined, before, subagent: p.sub ? Number(p.sub) : undefined }))).catch(() => null)
+  const r = await fetch(`/api/machines/${p.mid}/sessions/${encodeURIComponent(p.sid)}/messages?` + (await askOf({ sid: p.sid, limit, around: around || undefined, before, after, subagent: p.sub ? Number(p.sub) : undefined }))).catch(() => null)
   if (r?.status === 401) return showLogin()
   if (app.past !== p) return null
   if (!r?.ok) {
@@ -6464,8 +6468,9 @@ async function pastPage({ around = '', before, limit = PAST_ROWS, keep = false }
     return null
   }
   const page = await r.json()
-  if (before === undefined) p.to = page.to
-  p.from = before === undefined ? page.from : Math.min(p.from, page.from)
+  if (after !== undefined) p.to = Math.max(p.to, page.to)
+  else if (before === undefined) [p.from, p.to] = [page.from, page.to]
+  else p.from = Math.min(p.from, page.from)
   p.total = page.total
   p.session = page.session ?? p.session
   renderPastHeader()

@@ -279,8 +279,9 @@ export class Transcript {
 
   // Rows [from, to) of the conversation, in the shape of the mod's session.messages:
   // { uuid, ts, role, text, toolUses: [{ tool_use_id, tool, input, result, text, isError }] }
-  // plus { role: 'notice' } for what isn't said by either side. `max` caps each field.
-  rows(from, to, max = 8000) {
+  // plus { role: 'notice' } for what isn't said by either side. `max` caps what tools took and gave, and `said` what
+  // was said: a prompt, a reply (whole, where the asker does not say otherwise: service.mjs, session.read)
+  rows(from, to, max = 8000, said = max) {
     const chain = this.chain()
     const out = []
     for (const id of chain.slice(Math.max(0, from), to)) {
@@ -296,12 +297,12 @@ export class Transcript {
       const content = row.message.content
       if (row.type === 'user') {
         const text = hasToolResult(content) ? '' : blocksText(content)
-        if (text.trim()) out.push({ uuid: id, ts, role: 'user', text: cap(text, max), origin: row.origin?.kind })
+        if (text.trim()) out.push({ uuid: id, ts, role: 'user', text: cap(text, said), origin: row.origin?.kind })
         continue
       }
       if (!Array.isArray(content)) continue
       for (const b of content) {
-        if (b?.type === 'text' && String(b.text ?? '').trim()) out.push({ uuid: id, ts, role: 'assistant', text: cap(String(b.text), max), toolUses: [] })
+        if (b?.type === 'text' && String(b.text ?? '').trim()) out.push({ uuid: id, ts, role: 'assistant', text: cap(String(b.text), said), toolUses: [] })
         else if (b?.type === 'tool_use') out.push({ uuid: id, ts, role: 'assistant', text: '', toolUses: [this.toolUse(b, max)] })
       }
     }
