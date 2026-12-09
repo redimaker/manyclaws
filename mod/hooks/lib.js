@@ -339,6 +339,18 @@ export function took(e) {
   return typeof n === 'number' && n > 0 ? `${time} · ↓ ${n < 1000 ? n : (n / 1000).toFixed(1) + 'k'} tokens` : time
 }
 
+// The last of `rows` that come to `max` bytes at the most, as JSON in UTF-8: the last one always, however much it is
+const utf8 = new TextEncoder()
+export function newestThatFit(rows, max) {
+  let [size, from] = [0, rows.length]
+  while (from > 0) {
+    size += utf8.encode(JSON.stringify(rows[from - 1])).length
+    if (size > max && from < rows.length) break
+    from--
+  }
+  return rows.slice(from)
+}
+
 export function randomId() {
   const bytes = new Uint8Array(12)
   crypto.getRandomValues(bytes)

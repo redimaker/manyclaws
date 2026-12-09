@@ -1,6 +1,6 @@
 // The mod's pure helpers
 import { expect, test } from 'claude-code/testing'
-import { parseCapabilities, mergePolicy, DEFAULT_POLICY, commandRefusal, effortRefusal, cacheTtlOf, HOUR_CACHE_MS, SHORT_CACHE_MS, parseSlash, cap, normalizeBlocks, isAttended, settingSaid, settingRefused, colorless, took } from '../hooks/lib.js'
+import { parseCapabilities, mergePolicy, DEFAULT_POLICY, commandRefusal, effortRefusal, cacheTtlOf, HOUR_CACHE_MS, SHORT_CACHE_MS, parseSlash, cap, normalizeBlocks, isAttended, settingSaid, settingRefused, colorless, took, newestThatFit } from '../hooks/lib.js'
 import { summarizeInput, messageRows } from '../hooks/rows.js'
 
 test('capabilities: default, all, additions and exact lists', async () => {
@@ -98,6 +98,17 @@ test('the words of a prompt, a reply or a command\'s output are not cut at the f
   expect(messageRows({ uuid: 'u1', door: 'prompt', blocks: normalizeBlocks(long, 8000) })[0].text).toBe(long.trim())
   const output = '<local-command-stdout>' + long + '</local-command-stdout>'
   expect(messageRows({ uuid: 'c1', door: 'command', blocks: normalizeBlocks(output, 8000) })[0].text).toBe(long.trim())
+})
+
+// (the chat sent as it stood is its newest rows that come to sixteen megabytes: HISTORY_BYTES in register.js)
+test('the newest rows that fit: by their size as JSON in UTF-8, the last one always', async () => {
+  const rows = ['aaaa', '鷺鷺', 'b', 'cc'].map((text) => ({ text }))
+  // (each as JSON: {"text":"…"} is 11 bytes and the text's own)
+  expect(newestThatFit(rows, 1000).map((r) => r.text)).toEqual(['aaaa', '鷺鷺', 'b', 'cc'])
+  expect(newestThatFit(rows, 12 + 13 + 17).map((r) => r.text)).toEqual(['鷺鷺', 'b', 'cc'])
+  expect(newestThatFit(rows, 12 + 13 + 16).map((r) => r.text)).toEqual(['b', 'cc'])
+  expect(newestThatFit(rows, 1).map((r) => r.text)).toEqual(['cc'])
+  expect(newestThatFit([], 10)).toEqual([])
 })
 
 test('attended: a terminal or an app hosting the session, not claude -p or an SDK script', async () => {

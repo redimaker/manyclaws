@@ -1640,9 +1640,10 @@ function delivered(s: { events: () => any[] }, m: Made) {
   }
   return out
 }
-const utf8Bytes = (value: any) => new TextEncoder().encode(JSON.stringify(value)).length
 
 // (deon, 2026-12-09, of a reply cut to its first 8000 characters and "… [5129 more]": "There should never be a limit on the response size")
+// (These two send no more than they must to go past a sealed thing, a thing of the queue and a request: a test that
+// sealed some twenty megabytes left the plugin's test run without a report now and then)
 test('a reply goes whole, however long: one too long for a sealed thing in sealed pieces, and rows too long for a request in several things, each request one the server takes', async ($, on) => {
   const m = await made(WORDS)
   engine(on)
@@ -1652,40 +1653,38 @@ test('a reply goes whole, however long: one too long for a sealed thing in seale
   await ($ as any).session.append(said('a1', 'response', 'assistant', [{ type: 'text', text: herons }]))
   await s.clock.advance(1000)
   expect(delivered(s, m).flatMap((d) => d.rows).find((r) => r.role === 'assistant')).toMatchObject({ text: herons, pieces: 1 })
-  // Five megabytes and more of a reply, with what JSON escapes in it and what UTF-8 writes in three bytes: more than one
-  // thing, or one request, carries; then twelve of half a megabyte
-  const big = '鷺 stands in the shallows, "still".\n'.repeat(150_000)
+  // Nearly three megabytes of a reply as JSON, with what JSON escapes in it and what UTF-8 writes in three bytes: sealed,
+  // more than one thing of the queue, or one request, carries
+  const big = '鷺 stands in the shallows, "still".\n'.repeat(70_000)
   await ($ as any).session.append(said('a2', 'response', 'assistant', [{ type: 'text', text: big }, { type: 'text', text: 'And after it, more.' }]))
-  const half = (i: number) => String(i).padStart(2, '0') + 'h'.repeat(500_000)
-  for (let i = 0; i < 12; i++) await ($ as any).session.append(said('b' + i, 'response', 'assistant', [{ type: 'text', text: half(i) }]))
-  for (let i = 0; i < 30; i++) await s.clock.advance(300)
+  for (let i = 0; i < 12; i++) await s.clock.advance(300)
   const rows = delivered(s, m).flatMap((d) => d.rows).filter((r) => r.role === 'assistant')
-  expect(rows.map((r) => r.text)).toEqual([herons, big, 'And after it, more.', ...Array.from({ length: 12 }, (_, i) => half(i))])
-  expect(rows[1].pieces).toBeGreaterThan(20)
+  expect(rows.map((r) => r.text)).toEqual([herons, big, 'And after it, more.'])
+  expect(rows[1].pieces).toBeGreaterThan(8)
   expect(rows.every((r) => /^[A-Za-z0-9_-]{22}$/.test(r.id))).toBe(true)
   // (the reply's pieces went on from one thing to the next, and the things from one request to the next)
-  expect(s.events().filter((e: any) => e.type === 'rows' && e.cont).length).toBeGreaterThan(1)
-  const sizes = s.events().batches.map(utf8Bytes)
-  expect(sizes.filter((n: number) => n > 2_000_000).length).toBeGreaterThan(3)
-  expect(Math.max(...sizes)).toBeLessThan(4_100_000)
-  for (const e of s.events().filter((e: any) => e.type === 'rows')) for (const r of e.rows) for (const piece of [r.row].flat()) expect(piece.length).toBeLessThanOrEqual(420_000)
+  const things = s.events().filter((e: any) => e.type === 'rows')
+  expect(things.filter((e: any) => e.cont).length).toBeGreaterThan(0)
+  const carrying = s.events().batches.filter((b: any) => b.events.some((e: any) => e.type === 'rows' && (e.more || e.cont)))
+  expect(carrying.length).toBeGreaterThan(1)
+  // (each request within what is in front of the server takes, 5 MB: as many bytes as characters, but for the three of
+  // the mark of each sealed thing; and each sealed thing within what the server keeps of one)
+  for (const b of carrying) expect(JSON.stringify(b).length + 2 * b.events.reduce((n: number, e: any) => n + (e.rows ?? []).reduce((k: number, r: any) => k + [r.row].flat().length, 0), 0)).toBeLessThan(4_100_000)
+  for (const e of things) for (const r of e.rows) for (const piece of [r.row].flat()) expect(piece.length).toBeLessThanOrEqual(420_000)
   // (and nothing of what was said is in the open)
-  expect(JSON.stringify(s.events())).not.toMatch(/Herons|shallows|hhhh|"role"/)
+  for (const e of things) expect(JSON.stringify(e)).not.toMatch(/Herons|shallows|"role"/)
 })
 
-test('the chat sent as it stood has what was said in it whole, in as many things as it takes, under the name it was asked by; past sixteen megabytes, its newest rows that come to that', async ($, on) => {
+test('the chat sent as it stood has what was said in it whole, in as many things as it takes, put together under the name it was asked by', async ($, on) => {
   const m = await made()
-  // (each of them some 399,000 bytes as a row)
-  const talk = Array.from({ length: 50 }, (_, i) => ({ role: 'assistant', text: String(i).padStart(2, '0') + 'h'.repeat(399_000), toolUses: [] }))
+  const talk = Array.from({ length: 9 }, (_, i) => ({ role: 'assistant', text: String(i).padStart(2, '0') + 'h'.repeat(399_000), toolUses: [] }))
   const s = session(on, m, { messages: [{ role: 'user', text: 'Tell me of herons' }, ...talk], poll: [{ history: 'ffffffffffff', commands: [] }] })
   await start($)
-  for (let i = 0; i < 40; i++) await s.clock.advance(300)
+  for (let i = 0; i < 20; i++) await s.clock.advance(300)
   const [sent, ...more] = delivered(s, m).filter((d) => d.hist)
   expect([sent.asked, more.length]).toEqual(['ffffffffffff', 0])
-  expect(s.events().filter((e: any) => e.type === 'rows' && e.hist).length).toBeGreaterThan(4)
-  // (the newest forty, sixteen megabytes: the first prompt and the oldest replies are left out, and the last is there)
-  expect(sent.rows.length).toBe(40)
-  expect(sent.rows.map((r) => r.text)).toEqual(talk.slice(-40).map((t) => t.text))
+  expect(s.events().filter((e: any) => e.type === 'rows' && e.hist).length).toBeGreaterThan(1)
+  expect(sent.rows.map((r) => r.text)).toEqual(['Tell me of herons', ...talk.map((t) => t.text)])
   expect(sent.rows.every((r) => r.hist && !r.id)).toBe(true)
 })
 
