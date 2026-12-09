@@ -57,6 +57,7 @@ import {
   took,
   photoNotes,
   photoFileName,
+  newestThatFit,
 } from './lib.js'
 import { seal, sealWhole, open, isSealed, openBytes, keysFromText, keysText, contentKey, nameOf, toB64, fromB64, sha256, isOrder, readOrder, takeOrder, orderMemory, devicesMemory, askedOf, OrderRefused, sshSigned, pluginDigest, pluginOfList, notPlugin, hexSha256, mayStart, pairStart, pairFinish, pairConfirmed, sealPaired, openPaired, pairCode } from './seal.js'
 import { messageRows, resultRow, historyRows, summarizeInput } from './rows.js'
@@ -727,16 +728,6 @@ async function sendHistory($, asked) {
   // (what tools took and gave cut at the field limit, as the rows of a turn have them; what was said whole, as there)
   const said = (m) => (m && typeof m === 'object' && typeof m.text === 'string' ? { ...cap({ ...m, text: '' }, policy.maxField), text: m.text } : cap(m, policy.maxField))
   await emitRows($, newestThatFit(historyRows(messages.slice(-300).map(said)), HISTORY_BYTES), { hist: true, asked })
-}
-// The last of `rows` that come to `max` bytes at the most, as JSON in UTF-8: the last one always
-function newestThatFit(rows, max) {
-  let [size, from] = [0, rows.length]
-  while (from > 0) {
-    size += utf8.encode(JSON.stringify(rows[from - 1])).length
-    if (size > max && from < rows.length) break
-    from--
-  }
-  return rows.slice(from)
 }
 const utf8 = new TextEncoder()
 
