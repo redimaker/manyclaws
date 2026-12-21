@@ -14,7 +14,15 @@ const MODES = ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk', 'bypassPermi
 // The ones a machine allows where its owner named none: every one, bypassing permissions too (deon, 2026-10-18, as on
 // 2026-10-08: "It should default to everything allowed if not specified"); a list in agent.json narrows them
 export const DEFAULT_MODES = MODES
-const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
+// A model and an effort level are Claude Code's to know, and to refuse (deon, 2026-12-21: "This tool should not hardcode
+// releases or models, it should show what's available on the target machine"): the agent takes one that is shaped as
+// one, and nothing that would be read as another option (a leading dash)
+const MODEL_SHAPE = /^[A-Za-z0-9][A-Za-z0-9._:@/[\]-]{0,199}$/
+const EFFORT_SHAPE = /^[a-z][a-z0-9-]{0,31}$/
+// How long what Claude Code here says it can run on is kept, where neither the program nor the account it is signed in
+// to has changed (Host.models)
+const MODELS_MS = 30 * 60_000
+const MODELS_ASK_MS = 30_000
 // How long a session sits idle before an update that waits for the sessions to be done counts it done, and ends it
 // (deon, 2026-10-23: "'Update when they're done' can wait for 30 mins")
 export const DONE_IDLE_MINUTES = 30
@@ -117,6 +125,7 @@ export class Host {
   // `listed`: whether Claude Code's own lists of sessions to resume are to show it (see setListing)
   start({ cwd, like, prompt, mode, model, effort, name, create = false, idle = false, listed }) {
     this.allow(mode)
+    this.allowModel(model)
     this.allowEffort(effort)
     if (!idle && !String(prompt ?? '').trim()) throw new HostError('a prompt is required')
     const folder = String(cwd ?? '').trim() ? this.folder(cwd, { create: create === true }) : this.folderLike(like)
@@ -172,6 +181,7 @@ export class Host {
   // Code would have written them had it run here.
   importSession({ packed, like, mode, model, effort, listed }) {
     this.allow(mode)
+    this.allowModel(model)
     this.allowEffort(effort)
     let lines
     try {
@@ -215,6 +225,7 @@ export class Host {
   // (`restart`: where it is one the agent runs, it is started again for the reply, as `restart` says)
   async resume({ sid, prompt, mode, model, effort, fork = false, idle = false, listed, restart = false }) {
     this.allow(mode, { counted: false })
+    this.allowModel(model)
     this.allowEffort(effort)
     if (!(fork && idle) && !String(prompt ?? '').trim()) throw new HostError('a prompt is required')
     // (one being started again takes the reply once it is)
@@ -397,7 +408,47 @@ export class Host {
   }
 
   allowEffort(effort) {
-    if (effort && !EFFORTS.includes(effort)) throw new HostError(`${effort} is not an effort level (${EFFORTS.join(', ')})`)
+    if (effort && !EFFORT_SHAPE.test(String(effort))) throw new HostError(`${String(effort).slice(0, 40)} is not an effort level`)
+  }
+
+  allowModel(model) {
+    if (model && !MODEL_SHAPE.test(String(model))) throw new HostError(`${String(model).slice(0, 40)} is not a model`)
+  }
+
+  // ---- What a session started here can run on
+
+  // The models, as Claude Code here says (deon, 2026-12-21: "This tool should not hardcode releases or models, it should
+  // show what's available on the target machine"): its answer to a client's \`initialize\`, the list VS Code's model
+  // picker shows, which the account, the settings and its organization's policy make. Asked of a Claude Code started for
+  // that alone, as a session started from the page is (the same program, environment, settings and arguments), with
+  // the hooks and the plugins off (the ManyClaws plugin would otherwise take it for a session and report it) and nothing
+  // of it kept; it reads no prompt and asks the model nothing. Kept MODELS_MS, and asked again sooner where the program or
+  // the account it is signed in to has changed. { models: [{ value (what --model takes), resolvedModel, displayName,
+  // description, overflow (among the older ones), supportsEffort, supportedEffortLevels }], claudeCode (its version) }
+  async models({ fresh = false } = {}) {
+    const claude = this.config.claude || findClaude(this.shellEnv())
+    if (!claude) throw new HostError('claude was not found on this machine; set "claude" in agent.json')
+    const env = sessionEnv(this.shellEnv())
+    Object.assign(env, this.spawnConfig.env)
+    const dir = env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')
+    const key = [claude, fileStamp(claude), signedInAs(env.CLAUDE_CONFIG_DIR ? path.join(dir, '.claude.json') : path.join(os.homedir(), '.claude.json'))].join('\n')
+    const kept = this.modelsKept
+    if (!fresh && kept && kept.key === key && Date.now() - kept.at < MODELS_MS) return kept.value
+    if (!this.modelsAsked || this.modelsAsked.key !== key) {
+      // (with what the owner adds to every session, a default model among it: but no plugin loaded from a folder, which
+      // the settings can't turn off)
+      const spawnConfig = { ...this.spawnConfig, args: withoutPluginDirs(this.spawnConfig.args ?? []) }
+      const asked = askModels(claude, sessionArgs(spawnConfig, { args: ['--no-session-persistence', '--settings', JSON.stringify(quietSettings(dir))] }), env)
+        .then((value) => {
+          this.modelsKept = { key, at: Date.now(), value }
+          this.log(`models: ${value.models.length} from Claude Code ${value.claudeCode || '(no version said)'}`)
+          return value
+        })
+        .finally(() => this.modelsAsked === pending && (this.modelsAsked = null))
+      const pending = { key, asked }
+      this.modelsAsked = pending
+    }
+    return this.modelsAsked.asked
   }
 
   allowMode(mode) {
@@ -817,6 +868,109 @@ export const projectFolder = (cwd) => String(cwd).replace(/[^A-Za-z0-9]/g, '-')
 // What Claude Code is started with for a session the agent runs: headless, the way an
 // editor hosts it. Where the machine allows bypassing permissions, the session is told
 // it may be switched to that later; Claude Code refuses the switch otherwise.
+// What a Claude Code started only to say what it can run on is to load of the account's settings: none of its hooks, and
+// none of the plugins its settings turn on (Host.models)
+function quietSettings(dir) {
+  let enabled = {}
+  try {
+    enabled = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'))?.enabledPlugins ?? {}
+  } catch {}
+  return { disableAllHooks: true, enabledPlugins: Object.fromEntries(Object.keys(enabled && typeof enabled === 'object' ? enabled : {}).map((name) => [name, false])) }
+}
+const withoutPluginDirs = (args) => args.filter((a, i) => !/^--plugin-dir(=|$)/.test(a) && args[i - 1] !== '--plugin-dir')
+// When a file was last changed, as a word: a program replaced by its update is another
+const fileStamp = (file) => {
+  try {
+    return String(fs.statSync(fs.realpathSync(file)).mtimeMs)
+  } catch {
+    return ''
+  }
+}
+// Which account Claude Code is signed in to (its \`.claude.json\`), as a word: another is asked again
+const signedInAs = (file) => {
+  try {
+    return String(JSON.parse(fs.readFileSync(file, 'utf8'))?.oauthAccount?.accountUuid ?? '')
+  } catch {
+    return ''
+  }
+}
+// What Claude Code says it can run on, asked once of a process started for that: its \`initialize\` answer's models,
+// as far as they are what the page shows and passes back (nothing else of the answer is kept: it names the account)
+const LEVEL = /^[a-z][a-z0-9-]{0,31}$/
+const said = (v, max = 200) => (typeof v === 'string' ? v.slice(0, max) : '')
+export function modelsOf(answer) {
+  const list = Array.isArray(answer?.models) ? answer.models : []
+  return {
+    claudeCode: said(answer?.claude_code_version, 40),
+    models: list
+      .filter((m) => m && typeof m.value === 'string' && MODEL_SHAPE.test(m.value))
+      .slice(0, 60)
+      .map((m) => ({
+        value: m.value,
+        resolvedModel: said(m.resolvedModel),
+        displayName: said(m.displayName) || m.value,
+        description: said(m.description),
+        overflow: m.overflow === true,
+        supportsEffort: m.supportsEffort === true,
+        supportedEffortLevels: Array.isArray(m.supportedEffortLevels) ? m.supportedEffortLevels.filter((l) => typeof l === 'string' && LEVEL.test(l)).slice(0, 12) : [],
+      })),
+  }
+}
+function askModels(claude, argv, env) {
+  return new Promise((resolve, reject) => {
+    const cwd = path.join(os.tmpdir(), 'manyclaws-models')
+    try {
+      fs.mkdirSync(cwd, { recursive: true })
+    } catch {}
+    const id = 'models-' + crypto.randomUUID()
+    let proc
+    try {
+      proc = spawn(claude, argv, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+    } catch (err) {
+      return reject(new HostError('Claude Code could not be started: ' + err.message))
+    }
+    let out = ''
+    let err = ''
+    let done = false
+    const end = (fail, value) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      try {
+        proc.stdin.end()
+      } catch {}
+      try {
+        proc.kill()
+      } catch {}
+      fail ? reject(fail) : resolve(value)
+    }
+    const timer = setTimeout(() => end(new HostError(`Claude Code did not say what it can run on in ${MODELS_ASK_MS / 1000} s`)), MODELS_ASK_MS)
+    proc.on('error', (e) => end(new HostError('Claude Code could not be started: ' + e.message)))
+    proc.on('close', (code) => end(new HostError(`Claude Code ended (${code}) before saying what it can run on` + (err.trim() ? ': ' + err.trim().slice(-300) : ''))))
+    proc.stderr.on('data', (chunk) => (err = (err + chunk).slice(-4000)))
+    proc.stdout.on('data', (chunk) => {
+      out += chunk
+      let nl
+      while ((nl = out.indexOf('\n')) >= 0) {
+        const line = out.slice(0, nl)
+        out = out.slice(nl + 1)
+        let msg
+        try {
+          msg = JSON.parse(line)
+        } catch {
+          continue
+        }
+        const r = msg?.type === 'control_response' ? msg.response : null
+        if (!r || r.request_id !== id) continue
+        if (r.subtype !== 'success') return end(new HostError('Claude Code refused to say what it can run on: ' + said(String(r.error ?? ''), 300)))
+        return end(null, modelsOf(r.response))
+      }
+    })
+    proc.stdin.on('error', () => {})
+    proc.stdin.write(JSON.stringify({ type: 'control_request', request_id: id, request: { subtype: 'initialize' } }) + '\n')
+  })
+}
+
 export function sessionArgs(spawnConfig, { args = [], mode, model, effort, name } = {}) {
   return [
     '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',

@@ -802,6 +802,8 @@ export async function run(config, flags = {}) {
     'cswap.switch': ({ to } = {}) => cswap.switchTo(to),
     // What the plugin here is, looked at now, for whoever asked (`nonce`: theirs, said back, so that an answer from
     // before is not taken for this one): each copy, with the list it carries where that is signed, and the agent's own
+    // What a session started here can run on, as Claude Code here says (Host.models): asked and answered sealed, as any read is
+    models: ({ fresh } = {}) => host.models({ fresh: fresh === true }),
     'plugin.measure': ({ nonce } = {}) => ({
       nonce: String(nonce ?? '').slice(0, 64),
       at: Date.now(),
@@ -879,7 +881,7 @@ export async function run(config, flags = {}) {
       ...machine,
       agent: VERSION,
       node: process.version,
-      capabilities: ['sessions', 'search', 'prompts', 'lanes', 'measure', 'auto-folders', ...(checks() ? ['upgrade'] : []), ...(host.canStart() ? ['spawn', 'branch', 'listed'] : []), ...(config.relay?.port ? ['relay'] : []), ...(cswap.path ? ['cswap'] : []), ...(servesFiles ? ['files'] : []), ...(takesFiles ? ['upload'] : []), 'sealed', 'orders'],
+      capabilities: ['sessions', 'search', 'prompts', 'lanes', 'measure', 'auto-folders', 'models', ...(checks() ? ['upgrade'] : []), ...(host.canStart() ? ['spawn', 'branch', 'listed'] : []), ...(config.relay?.port ? ['relay'] : []), ...(cswap.path ? ['cswap'] : []), ...(servesFiles ? ['files'] : []), ...(takesFiles ? ['upload'] : []), 'sealed', 'orders'],
       sealed: 3,
       spawn: host.canStart(),
       card: seal(about, sealKey),

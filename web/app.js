@@ -6763,10 +6763,61 @@ function awaitSession(id) {
 
 // ---- A new session on a machine
 
-// What a session can be started with. The names are Claude Code's own for its models
-// and effort levels; a machine's default is whatever its settings say.
-const MODELS = [['', "The machine's default"], ['fable', 'Fable'], ['fable[1m]', 'Fable, 1M context'], ['opus', 'Opus'], ['opus[1m]', 'Opus, 1M context'], ['sonnet', 'Sonnet'], ['sonnet[1m]', 'Sonnet, 1M context'], ['haiku', 'Haiku']]
+// The effort levels by what this page calls them (a level it doesn't know of goes by its own name). Which of them a
+// session can be started with is its model's to say, as Claude Code on its computer says (machineModels)
 const EFFORTS = [['', "The machine's default"], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Extra high'], ['max', 'Max']]
+
+// What a session on a computer can run on, as Claude Code there says: its agent asks it (Host.models), and the list is
+// what VS Code's model picker shows there, each model by its name and what is said of it ("Opus 5.6", "For complex work
+// and everyday tasks"), the older ones among the "more". The page has no list of its own (deon, 2026-12-21: "This tool
+// should not hardcode releases or models, it should show what's available on the target machine"). Read as a list of
+// them opens, and kept a few minutes. Null where the computer's agent does not say (one from before it did).
+const modelsRead = new Map() // machine id -> { at, value } or { reading }
+const MODELS_KEPT_MS = 5 * 60_000
+function machineModels(mid) {
+  const m = app.machines.get(mid)
+  if (!app.key || !m?.online || !(m.capabilities ?? []).includes('models')) return Promise.resolve(null)
+  const kept = modelsRead.get(mid)
+  if (kept?.reading) return kept.reading
+  if (kept?.value && Date.now() - kept.at < MODELS_KEPT_MS) return Promise.resolve(kept.value)
+  const reading = (async () => {
+    const r = await fetch(`/api/machines/${mid}/models?` + (await askOf())).catch(() => null)
+    const got = r?.ok ? await r.json().catch(() => null) : null
+    return Array.isArray(got?.models) ? got : null
+  })()
+  modelsRead.set(mid, { ...kept, reading })
+  reading.then((value) => modelsRead.set(mid, value ? { at: Date.now(), value } : { ...kept, reading: null }))
+  return reading
+}
+const modelsKnown = (mid) => modelsRead.get(mid)?.value?.models ?? null
+// A model as Claude Code on that computer calls it, by what --model or /model was given ("opus", "claude-opus-5-5"),
+// or by the model it runs on (claude-opus-5-6); null where it says nothing of it
+const modelEntry = (mid, said) => (said ? (modelsKnown(mid)?.find((x) => x.value === said) ?? modelsKnown(mid)?.find((x) => x.value !== 'default' && x.resolvedModel === said) ?? null) : null)
+const modelLabel = (x) => x.displayName + (x.description ? '  —  ' + x.description : '')
+
+// The New box's models, as Claude Code on its computer says, and the efforts the one picked takes: its own default
+// first (what it is, said), then the rest, the older ones apart
+function fillNewModels(mid, picked) {
+  const models = modelsKnown(mid) ?? []
+  const first = models.find((x) => x.value === 'default')
+  const option = (x) => h('option', { value: x.value }, modelLabel(x))
+  const older = models.filter((x) => x.overflow && x.value !== 'default')
+  const select = el('new-model')
+  select.replaceChildren(
+    h('option', { value: '' }, first ? modelLabel(first) : "The machine's default"),
+    ...models.filter((x) => !x.overflow && x.value !== 'default').map(option),
+    older.length ? h('optgroup', { label: 'More models' }, ...older.map(option)) : null,
+  )
+  select.value = [...select.options].some((o) => o.value === picked) ? picked : ''
+}
+function fillNewEfforts(mid, picked) {
+  const chosen = modelsKnown(mid)?.find((x) => x.value === (el('new-model').value || 'default'))
+  const levels = chosen?.supportsEffort ? chosen.supportedEffortLevels : []
+  const select = el('new-effort')
+  select.replaceChildren(h('option', { value: '' }, "The machine's default"), ...levels.map((l) => h('option', { value: l }, effortName(l))))
+  select.value = levels.includes(picked) ? picked : ''
+}
+el('new-model').addEventListener('change', () => fillNewEfforts(el('new').dataset.machine, el('new-effort').value))
 const OTHER_FOLDER = '::other' // no folder's path
 
 // What was picked last time, on this device: { mode, model, effort, cwd: { <machine>: folder } }
@@ -6809,8 +6860,15 @@ async function openNew(mid) {
     if (options.some(([value]) => value === picked)) select.value = picked
   }
   fill(el('new-mode'), (m?.spawn?.modes ?? ['default']).map((mode) => [mode, PERMISSION_MODES[mode]?.[0] ?? mode]), last.mode)
-  fill(el('new-model'), MODELS, last.model)
-  fill(el('new-effort'), EFFORTS, last.effort)
+  // (the models as Claude Code there says once it has: until then, its default alone)
+  fillNewModels(mid, last.model)
+  fillNewEfforts(mid, last.effort)
+  machineModels(mid).then(() => {
+    if (el('new').dataset.machine !== mid || el('new').hidden) return
+    const [model, effort] = [el('new-model').value || last.model, el('new-effort').value || last.effort]
+    fillNewModels(mid, model)
+    fillNewEfforts(mid, effort)
+  })
   el('new-listed').checked = wantsListed()
   el('new-listed-row').title = LISTED_HINT
   el('new-name').value = ''
@@ -7088,21 +7146,6 @@ const EFFORT_SAYS = {
   max: 'Maximum capability with deepest reasoning. May use excessive tokens. This session only',
 }
 const effortName = (level) => EFFORTS.find(([value]) => value === level)?.[1] ?? level
-// The models a session's settings list, by what a terminal's picker calls them
-const MODEL_SAYS = {
-  default: ['Default (recommended)', 'What Claude Code recommends for your account'],
-  best: ['Best', 'The most capable model you have'],
-  fable: ['Fable', 'For your toughest challenges'],
-  opus: ['Opus', 'For complex work and everyday tasks'],
-  sonnet: ['Sonnet', 'Most efficient for simpler tasks'],
-  haiku: ['Haiku', 'Fastest for quick answers'],
-  opusplan: ['Opus Plan', 'Opus while planning, Sonnet for the rest'],
-}
-function modelChoice(alias) {
-  const wide = /^(.*)\[1m\]$/.exec(alias)
-  const [title, says] = MODEL_SAYS[wide ? wide[1] : alias] ?? [alias, '']
-  return wide ? [title + ', 1M context', 'The same, with a context window of a million tokens'] : [title, says]
-}
 
 // VS Code's icons for the modes and the effort, near enough
 const ICONS = {
@@ -7158,7 +7201,7 @@ function renderFootOptions(s) {
   if (app.setting && (!live || app.setting.sid !== live.id)) app.setting = null
   const can = canSetOptions(live)
   // (the model by its name alone, as VS Code's pill has it: "Opus 5.5", whatever its context window)
-  const name = live ? (asked(live, 'model') ? modelChoice(asked(live, 'model'))[0] : (prettyModel(live.model)?.replace(/ \(1M context\)$/, '') ?? null)) : null
+  const name = live ? (asked(live, 'model') ? (modelEntry(live.machine, asked(live, 'model'))?.displayName ?? asked(live, 'model')) : (modelEntry(live.machine, live.model)?.displayName ?? prettyModel(live.model)?.replace(/ \(1M context\)$/, '') ?? null)) : null
   const level = live ? (asked(live, 'effort') ?? live.effort) : null
   const ultra = ultracodeOf(live)
   // (drawn already: drawing them again would take them from under a finger)
@@ -7281,12 +7324,15 @@ function drawFootMenu() {
   const level = live ? (asked(live, 'effort') ?? live.effort ?? null) : null
   const modes = app.modeMenu ?? { mode: 'default', allowed: [], onPick: null }
   const row = live ? app.modelRows.get(live.id) : null
+  // (what Claude Code on its computer says it can run on, for the models and the effort levels: read as a menu opens,
+  // and the menu drawn again with it)
+  if (live?.machine && !modelsKnown(live.machine) && !modelsRead.get(live.machine)?.reading) machineModels(live.machine).then((got) => got && app.footMenu && drawFootMenu())
   // (a clone needs a device that is online and starts sessions)
   const clones = [...app.machines.values()].some((m) => m.online && !cantTake(m))
   // (drawn already: drawing it again would take it from under a finger)
   // Auto approve, under the modes: whether it is on for this session, how long yet, and why it cannot be where it cannot
   const auto = live ? { on: !!autoUntil(live.id), left: autoUntil(live.id) ? autoLeft(live.id) : '', bars: autoBars(live) } : null
-  const drawn = JSON.stringify([kind, chatView(), live?.id, live?.model, level, ultracodeOf(live), can, app.setting, modes.mode, modes.allowed, row, live?.state === 'working', auto, clones, app.modeRestart, live?.cwd])
+  const drawn = JSON.stringify([kind, chatView(), live?.id, live?.model, level, ultracodeOf(live), can, app.setting, modes.mode, modes.allowed, row, live?.state === 'working', auto, clones, app.modeRestart, live?.cwd, !!modelsKnown(live?.machine)])
   if (box.dataset.drawn === drawn) return
   box.dataset.drawn = drawn
   box.dataset.kind = kind
@@ -7301,6 +7347,10 @@ function drawFootMenu() {
   // the modes, as VS Code has it, and under the models too, as a terminal's /model has it
   // (and as the pill, which says both, leads one to look for it)
   const pick = (to) => () => setOption(live, 'effort', to)
+  // (the levels its model takes, as Claude Code on its computer says: Opus 4.6 has no xhigh. Where that is not known, the
+  // five VS Code shows)
+  const runsOn = live ? modelEntry(live.machine, asked(live, 'model') ?? live.model) : null
+  const levels = runsOn?.supportsEffort && runsOn.supportedEffortLevels.length ? runsOn.supportedEffortLevels : EFFORT_LEVELS
   const level5 = (l) => ({ type: 'button', role: 'radio', 'aria-checked': String(l === level), 'data-effort': l, disabled: !can || undefined, onclick: pick(l) })
   const marks = (l) => (l === level ? ' on' : '') + (l === asked(live, 'effort') ? ' pending' : '')
   const dots = () =>
@@ -7309,16 +7359,16 @@ function drawFootMenu() {
       { class: 'menu-row menu-effort' },
       icon('effort'),
       h('span', { class: 'menu-text' }, h('span', { class: 'menu-title' }, 'Effort', level ? h('span', { class: 'menu-dim' }, ` (${effortName(level)})`) : null)),
-      h('span', { class: 'effort-dots', role: 'radiogroup', 'aria-label': 'Effort' }, ...EFFORT_LEVELS.map((l) => h('button', { ...level5(l), class: 'effort-dot' + marks(l), 'aria-label': effortName(l), title: `${effortName(l)}: ${EFFORT_SAYS[l]}` }))),
+      h('span', { class: 'effort-dots', role: 'radiogroup', 'aria-label': 'Effort' }, ...levels.map((l) => h('button', { ...level5(l), class: 'effort-dot' + marks(l), 'aria-label': effortName(l), title: effortName(l) + (EFFORT_SAYS[l] ? ': ' + EFFORT_SAYS[l] : '') }))),
     )
   const line = () => {
-    const at = EFFORT_LEVELS.indexOf(level)
+    const at = levels.indexOf(level)
     return h(
       'div',
       { class: 'effort-line', role: 'radiogroup', 'aria-label': 'Effort' },
       h('span', { class: 'effort-ends' }, h('span', null, 'Faster'), h('span', null, 'Smarter')),
-      h('span', { class: 'effort-track' }, ...EFFORT_LEVELS.map((l, i) => h('span', { class: i === at ? 'at' : '' }, i === at ? '▲' : ''))),
-      h('span', { class: 'effort-names' }, ...EFFORT_LEVELS.map((l) => h('button', { ...level5(l), class: marks(l).trim(), title: EFFORT_SAYS[l] }, l))),
+      h('span', { class: 'effort-track' }, ...levels.map((l, i) => h('span', { class: i === at ? 'at' : '' }, i === at ? '▲' : ''))),
+      h('span', { class: 'effort-names' }, ...levels.map((l) => h('button', { ...level5(l), class: marks(l).trim(), title: EFFORT_SAYS[l] ?? '' }, l))),
     )
   }
   // Ultracode, under the effort as VS Code has it: a switch, for this session only, whatever the level
@@ -7396,19 +7446,25 @@ function drawFootMenu() {
   } else if (kind === 'effort') {
     put(box, list(h('div', { class: 'menu-head' }, 'Effort'), line(), h('p', { class: 'menu-note' }, can ? 'Pick a level · Esc to cancel. ' + saved : 'It can be changed while the session is running and reachable.'), ultraRow()))
   } else {
-    const options = row?.options ?? ['default', ...MODELS.map(([value]) => value).filter(Boolean)]
-    // (which one it is set to is the session's to say; until it has, none is ticked)
+    // The models as Claude Code on its computer says (machineModels), the older ones apart; where its agent does not
+    // say (or has not yet), the ones the session's own settings list, by their own names
+    const known = modelsKnown(live?.machine)
+    const models = known ?? (row?.options ?? []).map((value) => ({ value: String(value), displayName: String(value), description: '' }))
+    // (which one it is set to is the session's to say; until it has, none is ticked. Set to a model by its full name, it is
+    // the one Claude Code calls by a shorter one where none is listed by that name)
     const now = asked(live, 'model') ?? row?.value ?? null
+    const ticked = (x) => x.value === now || (!!now && x.value !== 'default' && x.resolvedModel === now && !models.some((y) => y.value === now))
+    const item = (x) => menuRow({ title: x.displayName, says: x.description, on: ticked(x), pending: x.value === asked(live, 'model'), disabled: !can, 'data-model': x.value, onclick: () => (ticked(x) ? closeFootMenu() : setOption(live, 'model', x.value)) })
+    const older = models.filter((x) => x.overflow)
     put(
       box,
       list(
         h('div', { class: 'menu-head' }, ...both('Model', 'Select model')),
         // (what Claude Code asks about in its own dialog before a switch mid-conversation is said here instead)
         h('p', { class: 'menu-note' }, `Switch between Claude models. ${keeps ? `Your pick becomes ${where}'s default for new sessions.` : 'Your pick is for this session only.'} Mid-conversation, the next response is slower and uses more tokens: the new model reads the whole history again.` + waits),
-        ...options.map((alias) => {
-          const [title, says] = modelChoice(alias)
-          return menuRow({ title, says, on: alias === now, pending: alias === asked(live, 'model'), disabled: !can, 'data-model': alias, onclick: () => (alias === now ? closeFootMenu() : setOption(live, 'model', alias)) })
-        }),
+        ...models.filter((x) => !x.overflow).map(item),
+        older.length ? h('div', { class: 'menu-head', 'data-part': 'more-models' }, 'More models') : null,
+        ...older.map(item),
       ),
       foot(chatView() === 'terminal' ? [h('div', { class: 'menu-head' }, 'Effort'), line()] : dots(), h('p', { class: 'menu-note' }, ...both(can ? saved : '', 'Pick one · Esc to cancel')), ultraRow()),
     )
