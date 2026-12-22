@@ -213,8 +213,13 @@ export function register(on, options) {
     if (config) {
       if (!e.agentId) await followConversation($)
       await currentSessionId($)
-      runningTurn = e.turnId
-      stepsDone.clear()
+      // (a subagent's turn starts inside the conversation's, or beside it, and is not the one Stop ends, nor the one whose
+      // answer the server asked for. Taken for it, Stop was sent to a subagent's turn, over by then as a rule, and the
+      // conversation went on: deon, 2026-12-22, a turn of hours with many subagents: "Why is this session not stopping?")
+      if (!e.agentId) {
+        runningTurn = e.turnId
+        stepsDone.clear()
+      }
       // (the prompt's own settings hook has just said the mode, where only the relay says it; and Ultracode as the app
       // has it, at every prompt)
       if (!e.agentId) await relayMode($, true)
@@ -224,7 +229,7 @@ export function register(on, options) {
       // (what the last turn left at work is said again by this one's Stop)
       if (!e.agentId) [waits, waitsOn, stopTaken, stopOwed] = [[], [], false, 0]
       // (the turn the server asked the answer of is the first to start after it asked)
-      if (answerAsked && !answerTurn) answerTurn = e.turnId
+      if (!e.agentId && answerAsked && !answerTurn) answerTurn = e.turnId
       await setState($, 'working')
       meta.model = await $.session.model()
     }

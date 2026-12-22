@@ -2029,6 +2029,42 @@ test('asked by the server for what its next turn comes to, by a name, a session 
   expect(opened(s, m).answers).toEqual([{ asked: 'handoff-1', text: DOC, reason: 'answer', aborted: false }])
 })
 
+test('a subagent that starts while a turn runs is not taken for it: Stop ends the turn of the conversation, though a subagent started after it, and what the server asked of the next turn is answered by the conversation, not left to a subagent', async ($, on) => {
+  const m = await made(WORDS)
+  engine(on)
+  const aborted: any[] = []
+  on('turn.abort', ($: any, e: any) => {
+    aborted.push(e.turnId)
+    return { value: undefined }
+  })
+  const stop = (seq: number) => ({ commands: [{ seq, id: 'c' + seq, method: 'turn.abort' }] })
+  const polls: any[] = []
+  // (with nothing to hand over, the server holds the asking a while, as it does)
+  const s: any = session(on, m, { poll: Array.from({ length: 200 }, () => async (clock: any) => polls.shift() ?? (await clock.sleep(100), { commands: [] })) })
+  await start($)
+  await s.clock.advance(10)
+  await ($ as any).turn.start({ turnId: 't1', text: 'Check the build' })
+  await ($ as any).turn.start({ turnId: 'sub-1', agentId: 'a1', text: 'Read the log' })
+  // (one at work, and one that has finished: a long turn has had many)
+  polls.push(stop(1))
+  await s.clock.advance(3000)
+  await ($ as any).turn.complete({ turnId: 'sub-1', agentId: 'a1', reason: 'answer', isAborted: false, durationMs: 5, answer: 'Read' })
+  polls.push(stop(2))
+  await s.clock.advance(3000)
+  expect(aborted).toEqual(['t1', 't1'])
+  await ($ as any).turn.complete({ turnId: 't1', reason: 'aborted', isAborted: true, durationMs: 500, answer: '' })
+  // (with no turn of the conversation running, a subagent in the background is no turn to stop)
+  await ($ as any).turn.start({ turnId: 'sub-2', agentId: 'a2', text: 'Watch the build' })
+  polls.push(stop(3), { answer: 'handoff-1', commands: [] })
+  await s.clock.advance(6000)
+  expect(aborted).toEqual(['t1', 't1'])
+  await ($ as any).turn.start({ turnId: 'sub-3', agentId: 'a3', text: 'Watch the tests' })
+  await ($ as any).turn.start({ turnId: 't2', text: 'Write a handoff' })
+  await ($ as any).turn.complete({ turnId: 't2', reason: 'answer', isAborted: false, durationMs: 500, answer: 'The handoff' })
+  await s.clock.advance(3000)
+  expect(opened(s, m).answers).toEqual([{ asked: 'handoff-1', text: 'The handoff', reason: 'answer', aborted: false }])
+})
+
 test('its own two tools need nothing of the server but to pass a notification on and hand a photo over: Claude\'s notification goes sealed, and a photo is fetched sealed and opened here', async ($, on) => {
   const m = await made(WORDS)
   on('tool.call', () => ({ result: 'the engine, which is not asked' }))
