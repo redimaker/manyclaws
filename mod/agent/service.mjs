@@ -13,7 +13,7 @@ import { Store } from './store.mjs'
 import { Indexer } from './indexer.mjs'
 import { Lanes } from './lanes.mjs'
 import { Transcript } from './transcript.mjs'
-import { Host, HostError, CARRY_MAX, expandHome, findClaude, findGitBash, sessionEnv, taskCmd, taskXml, taskFile } from './host.mjs'
+import { Host, HostError, CARRY_MAX, expandHome, findGitBash, sessionEnv, taskCmd, taskXml, taskFile } from './host.mjs'
 import { Cswap } from './cswap.mjs'
 import { seal, open, openAll, isSealed, isSealedWhole, joined, keysFromText, contentKey, sealBytes, openBytes, isSealedBytes, UNOPENED, readOrder, takeOrder, orderMemory, devicesMemory, OrderRefused, WIRE, mayStart, allowedOn, pluginDigest } from './seal.mjs'
 import { pluginRelease, pluginFiles, installedPlugins } from './verify.mjs'
@@ -238,7 +238,7 @@ export async function run(config, flags = {}) {
   const host = new Host(config, { store, log, onChange: () => announce(), startedFile: path.join(process.env.MANYCLAWS_HOME || path.join(os.homedir(), '.manyclaws'), 'started.json') })
   const cswap = new Cswap(config, { fail: (text) => new HostError(text) })
   // The page's Timeline: each session's last week in blocks, which Claude Haiku makes here where the account turned that on
-  const lanes = new Lanes({ store, log, roots: config.roots, on: config.lanes?.on === true, claude: () => config.claude || findClaude(host.shellEnv()), env: () => sessionEnv(host.shellEnv()) })
+  const lanes = new Lanes({ store, log, roots: config.roots, on: config.lanes?.on === true, claude: () => host.claude(), env: () => sessionEnv(host.shellEnv()) })
   // What it signs in with and what it seals with. With all three it is this account's
   // machine; without one of them it says nothing to anybody, and waits (see the end).
   const server = String(config.server ?? '').replace(/\/+$/, '')
@@ -391,7 +391,7 @@ export async function run(config, flags = {}) {
   // Claude Code, asked something of its own (its plugin commands): { code, out }
   const runClaude = (args, ms = 180_000) =>
     new Promise((done) => {
-      const claude = config.claude || findClaude(host.shellEnv())
+      const claude = host.claude()
       if (!claude) return done({ code: -1, out: 'claude was not found on this machine' })
       const p = spawn(claude, args, { env: sessionEnv(host.shellEnv()), stdio: ['ignore', 'pipe', 'pipe'] })
       let out = ''
