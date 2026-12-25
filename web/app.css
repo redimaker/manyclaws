@@ -1030,6 +1030,14 @@ body.resizing { cursor: col-resize; -webkit-user-select: none; user-select: none
 .chat-title { min-width: 0; flex: 1; }
 .chat-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-sub { font-size: .9em; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The session's id after its name, whole, and the name gives way to it; or, where that would leave the name too little, not there */
+#chat .chat-title { container: chat-title / inline-size; }
+.chat-line { display: flex; align-items: baseline; gap: 0 12px; }
+.chat-line .chat-name { min-width: 0; }
+.chat-id { flex: none; font-size: .9em; color: var(--muted); white-space: nowrap; cursor: pointer; }
+.chat-id:hover, .chat-id.copied { color: var(--text); }
+.chat-id.copied::after { content: ' (copied)'; }
+@container chat-title (max-width: 460px) { .chat-id { display: none; } }
 .attention-banner {
   background: var(--attention-bg);
   color: var(--attention);
@@ -1553,7 +1561,7 @@ button.menu-row:hover:not(:disabled), button.menu-row:focus-visible { background
 :where(#chat)[data-view="terminal"] .group-head, [data-view="terminal"] .group-head:not(:where(#chat, #chat *)) { font-size: inherit; font-weight: 700; letter-spacing: normal; text-transform: none; padding: 1em var(--cell-w) .2em; }
 :where(#chat)[data-view="terminal"] .row, [data-view="terminal"] .row:not(:where(#chat, #chat *)) { padding: .3em var(--cell-w); gap: var(--cell-w); }
 :where(#chat)[data-view="terminal"] .row .grip, [data-view="terminal"] .row .grip:not(:where(#chat, #chat *)) { width: var(--cell-w); font-size: .8em; }
-:where(#chat)[data-view="terminal"] .row-sub, [data-view="terminal"] .row-sub:not(:where(#chat, #chat *)), :where(#chat)[data-view="terminal"] .row-preview, [data-view="terminal"] .row-preview:not(:where(#chat, #chat *)), :where(#chat)[data-view="terminal"] .row-prompt, [data-view="terminal"] .row-prompt:not(:where(#chat, #chat *)), :where(#chat)[data-view="terminal"] .row-time, [data-view="terminal"] .row-time:not(:where(#chat, #chat *)), :where(#chat)[data-view="terminal"] .row-id, [data-view="terminal"] .row-id:not(:where(#chat, #chat *)), :where(#chat)[data-view="terminal"] .chat-sub, [data-view="terminal"] .chat-sub:not(:where(#chat, #chat *)), :where(#chat)[data-view="terminal"] .badge, [data-view="terminal"] .badge:not(:where(#chat, #chat *)), :where(#chat)[data-view="terminal"] .card-sub, [data-view="terminal"] .card-sub:not(:where(#chat, #chat *)), :where(#chat)[data-view="terminal"] .composer-note, [data-view="terminal"] .composer-note:not(:where(#chat, #chat *)) { font-size: inherit; }
+:where(#chat)[data-view="terminal"] .row-sub, [data-view="terminal"] .row-sub:not(:where(#chat, #chat *)), :where(#chat)[data-view="terminal"] .row-preview, [data-view="terminal"] .row-preview:not(:where(#chat, #chat *)), :where(#chat)[data-view="terminal"] .row-prompt, [data-view="terminal"] .row-prompt:not(:where(#chat, #chat *)), :where(#chat)[data-view="terminal"] .row-time, [data-view="terminal"] .row-time:not(:where(#chat, #chat *)), :where(#chat)[data-view="terminal"] .row-id, [data-view="terminal"] .row-id:not(:where(#chat, #chat *)), :where(#chat)[data-view="terminal"] .chat-sub, [data-view="terminal"] .chat-sub:not(:where(#chat, #chat *)), :where(#chat)[data-view="terminal"] .chat-id, :where(#chat)[data-view="terminal"] .badge, [data-view="terminal"] .badge:not(:where(#chat, #chat *)), :where(#chat)[data-view="terminal"] .card-sub, [data-view="terminal"] .card-sub:not(:where(#chat, #chat *)), :where(#chat)[data-view="terminal"] .composer-note, [data-view="terminal"] .composer-note:not(:where(#chat, #chat *)) { font-size: inherit; }
 :where(#chat)[data-view="terminal"] .row-prompt, [data-view="terminal"] .row-prompt:not(:where(#chat, #chat *)) { gap: var(--cell-w); }
 :where(#chat)[data-view="terminal"] .tile-sample, [data-view="terminal"] .tile-sample:not(:where(#chat, #chat *)) { border-color: var(--rule); border-radius: 0; }
 :where(#chat)[data-view="terminal"] .badge, [data-view="terminal"] .badge:not(:where(#chat, #chat *)) { border-radius: 0; padding: 0 var(--cell-w); }
@@ -2013,6 +2021,9 @@ button.menu-row:hover:not(:disabled), button.menu-row:focus-visible { background
   .chat-head:not(.more-open) .view-switch.in-chat, .chat-head:not(.more-open) #release, .chat-head:not(.more-open) #remove { display: none; }
   .chat-head:not(.more-open)::after { display: none; }
   .chat-head .ghost { order: 12; }
+  /* (its id is with them, under its name, on as many lines as it takes) */
+  .chat-head.more-open .chat-line { flex-wrap: wrap; }
+  .chat-head.more-open .chat-id { display: block; flex: 0 1 auto; white-space: normal; overflow-wrap: anywhere; }
   /* (the way to a session's name, colour and reminder, and to where its prompts are answered, is with them: the title keeps its room. There it says what it is for.) */
   .chat-head:not(.more-open) .mark-open { display: none; }
   .mark-open { order: 10; min-height: 42px; padding: 0 12px; border-radius: 8px; font-size: inherit; font-weight: inherit; }
