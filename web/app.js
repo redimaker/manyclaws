@@ -6583,6 +6583,7 @@ function renderPastHeader() {
   const live = isReporting(p.sid)
   const mark = p.sub ? null : markOf(p.sid)
   put(el('chat-name'), (mark?.name || (s?.title ?? 'Session ' + p.sid.slice(0, 8))) + (p.sub ? ' — a subagent' : ''), labelChip(mark))
+  renderId(p.sid)
   el('chat-name').title = mark?.name ? (s?.title ?? '') : ''
   put(el('chat-sub'), dotted(whereLabel(machineName(m), p.mid), s?.cwd, prettyModel(s?.model), s?.messages ? s.messages + ' messages' : '', s?.lastActivity ? 'last active ' + time(s.lastActivity) : ''))
   el('chat-sub').title = el('chat-sub').textContent
@@ -6952,11 +6953,30 @@ el('new-form').addEventListener('submit', async (ev) => {
 
 // ---- Chat header
 
+// The open session's id, whole, after its name: what claude --resume takes, and what its transcript is called. A press
+// copies it, and says so for a moment.
+let copiedTimer
+const uncopied = () => (clearTimeout(copiedTimer), el('chat-id').classList.remove('copied'))
+function renderId(sid) {
+  if (el('chat-id').textContent === sid) return
+  el('chat-id').textContent = sid
+  uncopied()
+}
+el('chat-id').addEventListener('click', async (ev) => {
+  // (on a phone a tap on the title goes to the top of the chat: this one is not that)
+  ev.stopPropagation()
+  await copyText(el('chat-id').textContent)
+  uncopied()
+  el('chat-id').classList.add('copied')
+  copiedTimer = setTimeout(uncopied, 1500)
+})
+
 function renderHeader() {
   const s = app.sessions.get(app.current)
   if (!s) return
   const mark = markOf(s.id)
   put(el('chat-name'), nameOf(s), labelChip(mark))
+  renderId(s.id)
   const ctx = typeof s.contextPercent === 'number' ? `context ${s.contextPercent}%` : null
   // (one given a name here still says what it calls itself, to whoever points at the name)
   el('chat-name').title = mark?.name ? s.title : (s.topic ?? '')
