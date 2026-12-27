@@ -2376,16 +2376,18 @@ test('the agent set up from the plugin\'s own folder, where it is carried: its i
   expect([done.ok, done.value.said]).toEqual([true, ['The ManyClaws agent is installed']])
 })
 
-// (Windows, as Claude Code's own Git Bash says it is, and where Claude Code says that Git Bash is)
-const WINDOWS = (argv: string[]) => (argv[0] === 'uname' ? { exitCode: 0, stdout: 'MSYS_NT-10.0-26200 x86_64\n', stderr: '' } : null)
+// (Windows as Git for Windows leaves it, with no uname on the PATH: what it is, it says in the environment. And where
+// Claude Code says its Git Bash is)
+const ON_WINDOWS = { ...AT_HOME, OS: 'Windows_NT', PROCESSOR_ARCHITECTURE: 'AMD64' }
+const WINDOWS = (argv: string[]) => (argv[0] === 'uname' ? { exitCode: 127, stdout: '', stderr: 'uname: not found' } : null)
 const GIT_BASH = 'C:\\Program Files\\Git\\usr\\bin\\bash.exe'
 
-test('on Windows the agent is set up the same way, by the Git Bash Claude Code runs (CLAUDE_CODE_GIT_BASH_PATH) and not a bash found on the PATH, which may be WSL\'s', async ($, on) => {
+test('on Windows, which has no uname on the PATH, the agent is set up the same way, by the Git Bash Claude Code runs (CLAUDE_CODE_GIT_BASH_PATH) and not a bash found on the PATH, which may be WSL\'s', async ($, on) => {
   const m = await made()
   const ran: string[][] = []
   // (Git Bash is there, where Claude Code says)
   const fsNow = folders(on, { own: released(9).files, files: { [GIT_BASH]: '' } })
-  const s = session(on, m, { env: { ...AT_HOME, CLAUDE_CODE_GIT_BASH_PATH: GIT_BASH }, poll: [upkeep(m, 'manyclaws.agent')], run: (argv: string[]) => (ran.push(argv), WINDOWS(argv) ?? (argv[0] === GIT_BASH ? { exitCode: 0, stdout: 'The ManyClaws agent is installed\n', stderr: '' } : null)) })
+  const s = session(on, m, { env: { ...ON_WINDOWS, CLAUDE_CODE_GIT_BASH_PATH: GIT_BASH }, poll: [upkeep(m, 'manyclaws.agent')], run: (argv: string[]) => (ran.push(argv), WINDOWS(argv) ?? (argv[0] === GIT_BASH ? { exitCode: 0, stdout: 'The ManyClaws agent is installed\n', stderr: '' } : null)) })
   await starting($, s.clock)
   await s.clock.advance(3000)
   const installer = ran.find((a) => a[0] === GIT_BASH)
@@ -2399,7 +2401,7 @@ test('on Windows with no Git Bash to be found, the agent is not set up, and it i
   const m = await made()
   const ran: string[][] = []
   folders(on, { own: released(9).files })
-  const s = session(on, m, { env: AT_HOME, poll: [upkeep(m, 'manyclaws.agent')], run: (argv: string[]) => (ran.push(argv), WINDOWS(argv)) })
+  const s = session(on, m, { env: ON_WINDOWS, poll: [upkeep(m, 'manyclaws.agent')], run: (argv: string[]) => (ran.push(argv), WINDOWS(argv)) })
   await starting($, s.clock)
   await s.clock.advance(3000)
   expect(s.results().find((r) => r.id === 'u1')).toMatchObject({ ok: false, error: expect.stringContaining('Git Bash was not found on this computer') })
