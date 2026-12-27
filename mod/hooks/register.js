@@ -665,7 +665,7 @@ function forgetSession() {
 // Host, platform, account and repository, for the session's card
 async function describe($) {
   meta.host = (await output($, ['hostname'])).trim() || (await $.env.get('COMPUTERNAME')) || undefined
-  meta.platform = (await output($, ['uname', '-sm'])).trim() || undefined
+  meta.platform = await platformHere($)
   meta.pid = Number(await $.env.get('CLAUDE_PID')) || undefined
   // The running Claude Code, not whichever `claude` comes first on PATH
   const claude = (await $.env.get('CLAUDE_CODE_EXECPATH')) || 'claude'
@@ -683,6 +683,13 @@ async function describe($) {
   meta.surfaces = [...(await $.session.surfaces())]
   // (said hello for now that it can say what it is: the card goes with it)
   await emit($, 'hello')
+}
+
+// What this computer runs. Windows says so itself, in every process's environment, and is asked first: the only uname
+// there is Git's, which Git for Windows leaves off the PATH unless it is told to put it there
+async function platformHere($) {
+  if ((await $.env.get('OS')) === 'Windows_NT') return `Windows_NT ${(await $.env.get('PROCESSOR_ARCHITECTURE')) ?? ''}`.trim()
+  return (await output($, ['uname', '-sm'])).trim() || undefined
 }
 
 async function output($, argv) {
@@ -1466,7 +1473,7 @@ async function updatePlugin($) {
 // folders sessions may be started in are the ones a person has used Claude Code in, within the installer's limits. It
 // asks for nothing: it takes the token and the key from this plugin, which leaves them for it.
 async function installAgent($, args) {
-  const windows = /^(MSYS|MINGW|CYGWIN)/.test(meta.platform ?? '')
+  const windows = /^Windows/.test(meta.platform ?? '')
   if (!windows && !/^(Darwin|Linux)\b/.test(meta.platform ?? '')) throw new Error('the ManyClaws agent runs on macOS, Linux and Windows, and this computer is none of them')
   if (!attended) throw new Error('this session is one a program runs: the agent is set up from a session started on the computer itself, in a terminal, an editor or the desktop app')
   const root = ownRoot($)
