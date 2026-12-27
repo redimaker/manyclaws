@@ -47,7 +47,7 @@ import { fileURLToPath } from 'node:url'
 import { Store } from './store.mjs'
 import { Indexer } from './indexer.mjs'
 import { Transcript } from './transcript.mjs'
-import { findClaude, expandHome } from './host.mjs'
+import { findClaude, claudeHere, expandHome } from './host.mjs'
 import { keysFromText } from './seal.mjs'
 import { secretsOf, settle, forgetKept, fingerprint } from './secrets.mjs'
 
@@ -326,6 +326,8 @@ async function main() {
   }
   if (command === 'plugin') {
     const config = loadConfig()
+    // (the claude it names, or where that is gone, the one on the PATH: run as this is, from a terminal or an installer)
+    config.claude = claudeHere(config.claude, process.env) ?? undefined
     for (const line of flags.look ? leftSays(pluginHas(config), { server: config.server ?? '', waiting: !config.locked && (!config.token || !config.key) }) : pluginSays(givePlugin(config))) console.log(line)
     return
   }

@@ -426,7 +426,7 @@ export class Host {
   // the account it is signed in to has changed. { models: [{ value (what --model takes), resolvedModel, displayName,
   // description, overflow (among the older ones), supportsEffort, supportedEffortLevels }], claudeCode (its version) }
   async models({ fresh = false } = {}) {
-    const claude = this.config.claude || findClaude(this.shellEnv())
+    const claude = this.claude()
     if (!claude) throw new HostError('claude was not found on this machine; set "claude" in agent.json')
     const env = sessionEnv(this.shellEnv())
     Object.assign(env, this.spawnConfig.env)
@@ -588,7 +588,7 @@ export class Host {
 
   launch({ sid, cwd, root, args, mode, model, effort, name, prompt, listed }) {
     this.guard?.()
-    const claude = this.config.claude || findClaude(this.shellEnv())
+    const claude = this.claude()
     if (!claude) throw new HostError('claude was not found on this machine; set "claude" in agent.json')
     const env = sessionEnv(this.shellEnv())
     Object.assign(env, this.spawnConfig.env)
@@ -596,6 +596,12 @@ export class Host {
     const argv = sessionArgs(this.spawnConfig, { args, mode, model, effort, name })
     this.makeRoom()
     const proc = spawn(claude, argv, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+    // (one that could not be started at all, the program not there or not to be run, has no process, and Node says
+    // nothing of its exit: it is refused, and not kept as one running and working that nothing can end)
+    if (proc.pid === undefined) {
+      proc.on('error', () => {})
+      throw new HostError(`Claude Code could not be started from ${claude}`)
+    }
     // (one started with nothing to do is idle from the first)
     const waiting = !String(prompt ?? '').trim()
     const h = { sid, proc, cwd, root, mode: mode ?? '', model: model ?? '', effort: effort ?? '', state: 'working', turn: 'working', turns: 0, background: 0, startedAt: Date.now(), lastActive: Date.now(), idleSince: null, timer: null, tail: '', asked: new Map(), listed: typeof listed === 'boolean' ? listed : undefined }
@@ -741,6 +747,18 @@ export class Host {
     // Left idle as long as agent.json says, where it says (idleMinutes), it's closed; a later reply resumes it
     if (state === 'idle' && this.spawnConfig.idleMinutes > 0) h.timer = setTimeout(() => this.close(h), this.spawnConfig.idleMinutes * 60_000)
     if (changed) this.onChange()
+  }
+
+  // The claude this agent runs (claudeHere). Where the one agent.json names is gone, the one found in its place is taken
+  // for it from then on (by everything that reads this machine's agent.json as the agent has it), and that is said once.
+  claude() {
+    const saved = this.config.claude
+    const claude = claudeHere(saved, () => this.shellEnv())
+    if (saved && claude && claude !== saved) {
+      this.config.claude = claude
+      this.log(`Claude Code is no longer at ${saved}: ${claude}, the first on the PATH, is run in its place`)
+    }
+    return claude
   }
 
   // The environment a terminal would give: launchd and systemd start the agent with
@@ -1022,6 +1040,24 @@ function alive(pid) {
 
 // The first claude on the PATH that isn't one npm left in a node_modules/.bin
 export const findClaude = (env = process.env) => findTool('claude', env, { npm: false })
+
+// The claude a terminal would run: the one agent.json names (the installer's find, as a service has no PATH to find it
+// with) while it is still there; once it is gone, Claude Code having moved (as from npm's folder to where its own
+// installer puts it, which leaves nothing where it was: deon's Mac Studio, 2026-12-21, whose agent then started nothing
+// and could not be updated), the first on the PATH the account's shell gives, as the installer finds it. null where
+// there is none. (`env`: that environment, or what gives it, asked only then)
+export function claudeHere(saved, env = process.env) {
+  if (saved && isProgram(saved)) return saved
+  return findClaude(typeof env === 'function' ? env() : env)
+}
+const isProgram = (file) => {
+  try {
+    fs.accessSync(file, fs.constants.X_OK)
+    return fs.statSync(file).isFile()
+  } catch {
+    return false
+  }
+}
 
 // Git Bash on Windows, which runs the agent's installer there, as Claude Code finds it: where CLAUDE_CODE_GIT_BASH_PATH
 // says, else beside git on the PATH, else where Git for Windows puts it. A bash found on the PATH may be WSL's, which is
